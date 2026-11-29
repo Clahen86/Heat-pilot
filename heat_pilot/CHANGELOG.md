@@ -2,6 +2,9 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.32.1 – 2026-11-29
+- The watchdog only restarts Zigbee2MQTT, ZHA or Matter when it can help: when a thermostat answers but doesn't obey, or the whole radio is quiet. Thermostats that have fallen off the network while the rest of the radio works fine (their router – a bulb – switched off at the wall) only get the warning, instead of a restart of every device every 2 hours. Nor again when the last restart didn't bring the same ones back
+
 ## 0.32.0 – 2026-11-28
 - Ask your AI about the heating in your own words: "is it cold in Lilly's room?", "when will the living room be warm?", "why is the bathroom heating?". The Varmepilot integration (0.16.0) gives Home Assistant's AI assistants (Google, ChatGPT, Claude or a local one) a tool to look it up – turn on "Varmepilot" once in the assistant's settings. Only reads; without an AI nothing changes
 
