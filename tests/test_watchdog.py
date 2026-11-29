@@ -65,3 +65,46 @@ def test_silent_and_ignored_off_are_seen():
     st["climate.bad"]["last_reported"] = (now - timedelta(minutes=1)).isoformat()
     assert disobeying(r, out, st, {}, float, lambda a: True, {"climate.bad": now - timedelta(minutes=30)}, now) == [("Bad", "climate.bad", "mqtt")]
     assert disobeying(r, out, st, {}, float, lambda a: True, {"climate.bad": now - timedelta(minutes=5)}, now) == []
+
+
+def test_no_restart_for_valves_off_the_network_while_the_radio_talks():
+    # 27 November 2026: the basement's bulbs switched off at the wall - two valves gone, the rest of Zigbee fine.
+    now = T0 + timedelta(minutes=30)
+    rs = rooms("krea", "silas", "stue")
+    fresh = (now - timedelta(minutes=2)).isoformat()
+    st = {"climate.krea": {"state": "unavailable"}, "climate.silas": {"state": "unavailable"},
+          "climate.stue": {"state": "heat", "attributes": {"temperature": 21}, "last_reported": fresh}}
+    bad = [("Krea", "climate.krea", "mqtt"), ("Silas", "climate.silas", "mqtt")]
+    w = Watchdog({})
+    w.see(bad, T0)
+    assert w.see(bad, now) == {"mqtt": ["Krea", "Silas"]}  # still warned
+    w.judge(bad, rs, st, now)
+    assert w.helps["mqtt"] is False
+    # the whole radio quiet: a restart may help
+    st["climate.stue"] = {"state": "unavailable"}
+    w.judge(bad, rs, st, now)
+    assert w.helps["mqtt"] is True
+
+
+def test_restart_when_they_answer_but_dont_obey_and_not_again_when_it_didnt_help():
+    now = T0 + timedelta(minutes=30)
+    rs = rooms("a", "b", "c")
+    fresh = (now - timedelta(minutes=2)).isoformat()
+    st = {"climate.a": {"state": "heat", "attributes": {"temperature": 17}, "last_reported": fresh},
+          "climate.b": {"state": "unavailable"}, "climate.c": {"state": "heat", "last_reported": fresh}}
+    bad = [("A", "climate.a", "mqtt"), ("B", "climate.b", "mqtt")]
+    w = Watchdog({})
+    w.see(bad, T0)
+    w.see(bad, now)
+    w.judge(bad, rs, st, now)
+    assert w.helps["mqtt"] is True  # A answers but doesn't obey: commands lost
+    # all quiet -> restart, but the same ones stay gone afterwards: not again
+    st = {"climate.a": {"state": "unavailable"}, "climate.b": {"state": "unavailable"}, "climate.c": {"state": "unavailable"}}
+    w.judge(bad, rs, st, now)
+    assert w.helps["mqtt"] is True
+    w.s["gone_at_restart"]["mqtt"] = ["climate.a", "climate.b"]
+    w.judge(bad, rs, st, now + timedelta(hours=2))
+    assert w.helps["mqtt"] is False
+    w.see([], now + timedelta(hours=3))  # back again
+    w.judge([], rs, st, now + timedelta(hours=3))
+    assert "mqtt" not in w.s["gone_at_restart"]

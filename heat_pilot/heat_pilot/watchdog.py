@@ -5,6 +5,11 @@ has gone unavailable), the command was lost on the way. One room is a valve with
 the "offline" warning covers that. Two or more rooms on the same integration at once is the radio: Zigbee2MQTT,
 ZHA or Matter dropping commands (it happened here on 4 November 2026, 03-07 at night).
 
+A restart only when it can help: a thermostat that answers but doesn't obey, or the whole radio quiet (nothing on it
+reports). Valves that have fallen off the network while the rest of the radio talks fine (their router - a bulb -
+switched off at the wall, 27 November 2026) don't come back from a restart: then only the warning, not a restart of
+everything every 2 hours. Nor again when the last restart didn't bring the same ones back.
+
 Then a warning is shown (and sent, if messages are chosen) and - only when turned on - the integration is restarted:
 Zigbee2MQTT's app, or ZHA / Matter reloaded (Matter Server's app if a reload didn't help). At most once in 2 hours per
 integration. A cloud thermostat (Tado, Netatmo …) only gets the warning: a restart here doesn't fix their servers.
@@ -19,6 +24,7 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 LOST_MIN = 20       # a command not followed for this long is lost
 SILENT_H = 3        # a thermostat that hasn't reported anything for this long has fallen off the network
+ALIVE_MIN = 30      # a thermostat that reported within this is proof the radio itself works
 MIN_ROOMS = 2       # rooms on the same integration before it's the radio, not one valve
 PAUSE_H = 2         # between two restarts of the same integration
 RADIOS = {"mqtt": "Zigbee2MQTT", "zha": "ZHA", "matter": "Matter"}
@@ -69,12 +75,64 @@ def disobeying(rooms: list[dict[str, Any]], now_rooms: dict[str, dict[str, Any]]
     return out
 
 
+def offline(e: str, states: dict[str, Any], now: datetime) -> bool:
+    """Gone from the network: unavailable, or silent for SILENT_H hours - not one that answers but doesn't obey."""
+    s = states.get(e) or {}
+    if s.get("state") in ("unavailable", "unknown"):
+        return True
+    return _age(s, now) > SILENT_H * 3600
+
+
+def _age(s: dict[str, Any], now: datetime) -> float:
+    try:
+        return (now - datetime.fromisoformat(s.get("last_reported") or s.get("last_updated"))).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def radio_alive(rooms: list[dict[str, Any]], states: dict[str, Any], platform: str, now: datetime,
+                skip: set[str]) -> bool:
+    """Another thermostat on the same radio reported lately: the radio works, the bad ones fell off by themselves."""
+    for r in rooms:
+        for th in r.get("thermostats") or []:
+            e = th["entity_id"]
+            if (th.get("platform") or "") != platform or e in skip:
+                continue
+            s = states.get(e) or {}
+            if s.get("state") not in ("unavailable", "unknown") and _age(s, now) <= ALIVE_MIN * 60:
+                return True
+    return False
+
+
 class Watchdog:
     def __init__(self, state: dict[str, Any]) -> None:
         self.s = state.setdefault("watchdog", {"restarted": {}})
+        self.s.setdefault("gone_at_restart", {})
         self.since: dict[str, datetime] = {}
         self.lost: dict[str, list[str]] = {}  # platform -> rooms whose commands are lost (for the warning)
+        self.helps: dict[str, bool] = {}  # platform -> a restart can bring them back
+        self.gone: dict[str, set[str]] = {}  # platform -> its bad thermostats that are off the network
         self.just_restarted: dict[str, datetime] = {}
+
+    def judge(self, bad: list[tuple[str, str, str]], rooms: list[dict[str, Any]], states: dict[str, Any],
+              now: datetime) -> None:
+        """For each radio with lost rooms: is a restart worth it? Yes when one of them answers but doesn't obey (the
+        radio drops commands), or when the radio is quiet altogether. No when they are off the network while the rest
+        of the radio reports, or the same ones stayed off after the last restart."""
+        self.helps, self.gone = {}, {}
+        for plat in list(self.s["gone_at_restart"]):
+            if plat not in self.lost:
+                self.s["gone_at_restart"].pop(plat)  # back again: next time a restart may help
+        for plat in self.lost:
+            mine = {e for _, e, p in bad if p == plat}
+            gone = {e for e in mine if offline(e, states, now)}
+            self.gone[plat] = gone
+            if mine - gone:
+                self.helps[plat] = True  # answers, doesn't obey: commands are lost on the way
+            elif set(self.s["gone_at_restart"].get(plat) or []) >= gone:
+                self.helps[plat] = False  # the last restart didn't bring these back
+            else:
+                self.helps[plat] = not radio_alive(rooms, states, plat, now, mine)
 
     def see(self, bad: list[tuple[str, str, str]], now: datetime) -> dict[str, list[str]]:
         """platform -> rooms, for the integrations where at least two rooms have lost commands for 20 minutes."""
@@ -97,6 +155,7 @@ class Watchdog:
     async def restart(self, ha: Any, platform: str, now: datetime) -> str | None:
         """Restart the radio. Returns what was done (None: nothing could be done here)."""
         self.s["restarted"][platform] = now.isoformat()
+        self.s["gone_at_restart"][platform] = sorted(self.gone.get(platform) or [])
         try:
             if platform == "mqtt":
                 slug = await _addon(ha, "zigbee2mqtt")

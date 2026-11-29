@@ -334,6 +334,8 @@ class Pilot:
             await self.sender.send(self.ha, todo, now, lambda e, v, t: self.watch.wrote(e, self.c(v) or v, t))
         if self.settings.get("watchdog_restart"):  # the radio drops commands: restart it (at most every 2 hours)
             for plat in list(self.watchdog.lost):
+                if not self.watchdog.helps.get(plat, True):
+                    continue  # off the network while the rest of the radio talks: a restart won't bring them back
                 if self.watchdog.due(plat, now):
                     done = await self.watchdog.restart(self.ha, plat, now)
                     _LOGGER.warning("Thermostats in %s don't obey - %s", ", ".join(self.watchdog.lost[plat]),
@@ -650,8 +652,10 @@ class Pilot:
 
         bad = watchdog.disobeying(rooms, out, st, self.watch.ours, self.c, lambda a: self.mode(a) == "control",
                                   getattr(self.sender, "last", None), now)
-        for plat, names in self.watchdog.see(bad, now).items():
-            restart = bool(self.settings.get("watchdog_restart")) and plat in watchdog.RADIOS
+        lost = self.watchdog.see(bad, now)
+        self.watchdog.judge(bad, rooms, st, now)
+        for plat, names in lost.items():
+            restart = bool(self.settings.get("watchdog_restart")) and plat in watchdog.RADIOS and self.watchdog.helps.get(plat, True)
             self.alerts.active.append({"kind": "not_obeying_restart" if restart else "not_obeying", "room": ", ".join(names),
                                        "key": f"obey:{plat}", "rooms": ", ".join(names), "radio": watchdog.RADIOS.get(plat, plat)})
         if on["strategy"]:
