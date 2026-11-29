@@ -132,6 +132,8 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
             # Start in time: warm when the room is used - the learned minutes per degree from where it is now.
             if temp is not None and rate:
                 lead = max(0.0, c["comfort"] - temp) * rate
+                if lead > 0:
+                    lead = max(0.0, lead + float(x.get("lead_extra") or 0.0))  # learned from late / early starts
                 gentle = spread or x.get("arm") == "gentle"
                 if gentle:
                     lead *= 1.5  # district cooling poor (or today's strategy): start earlier, warm gently

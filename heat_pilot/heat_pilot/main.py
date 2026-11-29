@@ -51,6 +51,8 @@ async def main() -> None:
                         await pilot.seed_history()
                 if rounds % 30 == 0:
                     await pilot.refresh_forecast()
+                if rounds % 360 == 5:
+                    await pilot.refresh_measured()  # what it really saves, on the heat meter (every 6 hours)
                 pilot.tick()
                 await pilot.control()  # only rooms turned to control - every room starts in shadow
                 await pilot.publish()

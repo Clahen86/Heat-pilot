@@ -17,6 +17,9 @@ warning is sent at most once every 12 hours, and not at night unless allowed.
 - not_obeying: two rooms or more on the same radio (Zigbee2MQTT, ZHA, Matter) whose thermostats haven't done what they
   were told for 20 minutes - the radio drops commands (see watchdog.py); "not_obeying_restart" when it is restarted
 - cooling: district heating cooling well below what is required today
+- valve_low: a room more than a degree below its target for 3 hours while its valve (one that tells its position)
+  stays under 25 % open - the valve's own regulation is stuck low (a W600 crept up 0.2 % an hour for three days)
+- window_lost: a window contact that has been unavailable for an hour - an open window would go unnoticed
 """
 
 from __future__ import annotations
@@ -24,7 +27,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-KINDS = ["mold", "air", "window", "offline", "sensor_lost", "battery", "not_warming", "too_warm", "not_obeying", "cooling", "monthly"]
+KINDS = ["mold", "air", "window", "window_lost", "offline", "sensor_lost", "battery", "not_warming", "valve_low", "too_warm",
+         "not_obeying", "cooling", "monthly"]
+VALVE_LOW = 25.0  # % open: a cold room's valve under this for 3 hours is stuck low
 REPEAT_H = 12
 TOO_WARM = 2.0  # degrees over the target ...
 TOO_WARM_H = 6  # ... for this long (the sun alone doesn't keep a room 2 degrees too warm for 6 hours)
@@ -92,6 +97,9 @@ class Alerts:
             for w in r.get("windows") or []:
                 s = states.get(w) or {}
                 t = _since(s)
+                if s.get("state") in ("unavailable", "unknown") and t and (now - t) >= timedelta(hours=1):
+                    out.append({"kind": "window_lost", "room": name, "key": f"window_lost:{w}",
+                                "device": (s.get("attributes") or {}).get("friendly_name") or w})
                 if s.get("state") == "on" and t and (now - t) >= timedelta(minutes=30) and outdoor is not None and outdoor < 10:
                     out.append({"kind": "window", "room": name, "key": f"window:{w}", "minutes": int((now - t).total_seconds() // 60)})
             for th in r.get("thermostats") or []:
@@ -127,7 +135,12 @@ class Alerts:
             want = (n.get("want") or {}).get("temp")
             heating = bool(n.get("heating"))
             below = temp is not None and want is not None and temp < want - 1
-            if self._hold(f"warm:{a}", heating and below, now, 180):
+            valve = n.get("valve")
+            low = valve is not None and valve < VALVE_LOW and bool(n.get("valve_asked"))  # asked to heat, and doesn't
+            if self._hold(f"valve:{a}", below and low, now, 180):
+                out.append({"kind": "valve_low", "room": name, "key": f"valve:{a}", "temp": temp, "want": want,
+                            "valve": round(valve)})
+            elif self._hold(f"warm:{a}", heating and below and not low, now, 180):
                 out.append({"kind": "not_warming", "room": name, "key": f"warm:{a}", "temp": temp, "want": want})
             above = temp is not None and want is not None and temp > want + TOO_WARM and outdoor is not None and outdoor < 15
             if self._hold(f"hot:{a}", above and bool(r.get("thermostats")), now, TOO_WARM_H * 60):
@@ -169,6 +182,8 @@ TEXT = {
            "sensor_lost_safe": "Rumføleren i {room} svarer ikke. Gulvvarmen holder sikre {temp}°, til føleren er tilbage.",
            "battery": "{device} har {level} % tilbage – skift batteriet.",
            "not_warming": "{room} bliver ikke varmt ({temp}° af {want}°). Måske luft i radiatoren eller en ventil, der sidder fast.",
+           "valve_low": "Ventilen i {room} er kun {valve} % åben, selv om rummet er {temp}° af {want}°. Prøv at kalibrere ventilen på termostaten.",
+           "window_lost": "Vindueskontakten {device} i {room} svarer ikke. Et åbent vindue bliver ikke opdaget – tjek batteriet.",
            "too_warm": "{room} er for varmt ({temp}° mod {want}°) i flere timer. Måske sidder ventilen fast åben, eller noget andet varmer rummet.",
            "not_obeying": "Radiatorerne i {rooms} gør ikke, hvad Varmepilot beder om ({radio}). Tjek {radio}.",
            "not_obeying_restart": "Radiatorerne i {rooms} gør ikke, hvad Varmepilot beder om. {radio} genstartes.",
@@ -183,6 +198,8 @@ TEXT = {
            "sensor_lost_safe": "The room sensor in {room} isn't responding. The floor heating holds a safe {temp}° until it's back.",
            "battery": "{device} has {level} % left – change the battery.",
            "not_warming": "{room} isn't getting warm ({temp}° of {want}°). Maybe air in the radiator or a stuck valve.",
+           "valve_low": "The valve in {room} is only {valve} % open while the room is {temp}° of {want}°. Try calibrating the valve on the thermostat.",
+           "window_lost": "The window contact {device} in {room} isn't responding. An open window won't be noticed – check its battery.",
            "too_warm": "{room} has been too warm for hours ({temp}° vs {want}°). Maybe the valve is stuck open, or something else heats the room.",
            "not_obeying": "The radiators in {rooms} don't do what Heat Pilot asks ({radio}). Check {radio}.",
            "not_obeying_restart": "The radiators in {rooms} don't do what Heat Pilot asks. Restarting {radio}.",
@@ -199,6 +216,8 @@ TEXT["de"] = {"mold": "Schimmelgefahr in {room}: {hum} % Feuchte. Lüften und de
               "sensor_lost_safe": "Der Raumfühler in {room} antwortet nicht. Die Fußbodenheizung hält sichere {temp}°, bis er zurück ist.",
               "battery": "{device} hat noch {level} % – Batterie wechseln.",
               "not_warming": "{room} wird nicht warm ({temp}° von {want}°). Vielleicht Luft im Heizkörper oder ein klemmendes Ventil.",
+              "valve_low": "Das Ventil in {room} ist nur {valve} % offen, obwohl der Raum {temp}° von {want}° hat. Kalibriere das Ventil am Thermostat.",
+              "window_lost": "Der Fensterkontakt {device} in {room} antwortet nicht. Ein offenes Fenster wird nicht bemerkt – Batterie prüfen.",
               "too_warm": "{room} ist seit Stunden zu warm ({temp}° statt {want}°). Vielleicht klemmt das Ventil offen, oder etwas anderes heizt den Raum.",
               "not_obeying": "Die Heizkörper in {rooms} tun nicht, was Heat Pilot verlangt ({radio}). {radio} prüfen.",
               "not_obeying_restart": "Die Heizkörper in {rooms} tun nicht, was Heat Pilot verlangt. {radio} wird neu gestartet.",
@@ -213,6 +232,8 @@ TEXT["fr"] = {"mold": "Risque de moisissure dans {room} : {hum} % d'humidité. A
               "sensor_lost_safe": "La sonde de {room} ne répond pas. Le plancher chauffant garde {temp}° en sécurité jusqu'à son retour.",
               "battery": "{device} n'a plus que {level} % – changez la pile.",
               "not_warming": "{room} ne chauffe pas ({temp}° sur {want}°). Peut-être de l'air dans le radiateur ou une vanne bloquée.",
+              "valve_low": "La vanne de {room} n'est ouverte qu'à {valve} % alors que la pièce est à {temp}° sur {want}°. Essayez de calibrer la vanne sur le thermostat.",
+              "window_lost": "Le contact de fenêtre {device} dans {room} ne répond pas. Une fenêtre ouverte ne sera pas détectée – vérifiez la pile.",
               "too_warm": "{room} est trop chaud depuis des heures ({temp}° au lieu de {want}°). La vanne est peut-être bloquée ouverte, ou autre chose chauffe la pièce.",
               "not_obeying": "Les radiateurs de {rooms} n'obéissent pas à Heat Pilot ({radio}). Vérifiez {radio}.",
               "not_obeying_restart": "Les radiateurs de {rooms} n'obéissent pas à Heat Pilot. Redémarrage de {radio}.",
@@ -227,6 +248,8 @@ TEXT["nl"] = {"mold": "Schimmelrisico in {room}: {hum} % vocht. Lucht en houd de
               "sensor_lost_safe": "De kamersensor in {room} reageert niet. De vloerverwarming houdt veilig {temp}° tot hij terug is.",
               "battery": "{device} heeft nog {level} % – vervang de batterij.",
               "not_warming": "{room} wordt niet warm ({temp}° van {want}°). Misschien lucht in de radiator of een vastzittende klep.",
+              "valve_low": "De klep in {room} staat maar {valve} % open terwijl de kamer {temp}° van {want}° is. Kalibreer de klep op de thermostaat.",
+              "window_lost": "Het raamcontact {device} in {room} reageert niet. Een open raam wordt niet opgemerkt – controleer de batterij.",
               "too_warm": "{room} is al uren te warm ({temp}° i.p.v. {want}°). Misschien zit de klep open vast, of iets anders verwarmt de kamer.",
               "not_obeying": "De radiatoren in {rooms} doen niet wat Heat Pilot vraagt ({radio}). Controleer {radio}.",
               "not_obeying_restart": "De radiatoren in {rooms} doen niet wat Heat Pilot vraagt. {radio} wordt herstart.",
@@ -241,6 +264,8 @@ TEXT["sv"] = {"mold": "Mögelrisk i {room}: {hum} % fukt. Vädra och håll rumme
               "sensor_lost_safe": "Rumsgivaren i {room} svarar inte. Golvvärmen håller säkra {temp}° tills den är tillbaka.",
               "battery": "{device} har {level} % kvar – byt batteri.",
               "not_warming": "{room} blir inte varmt ({temp}° av {want}°). Kanske luft i elementet eller en ventil som fastnat.",
+              "valve_low": "Ventilen i {room} är bara {valve} % öppen fast rummet är {temp}° av {want}°. Prova att kalibrera ventilen på termostaten.",
+              "window_lost": "Fönsterkontakten {device} i {room} svarar inte. Ett öppet fönster märks inte – kontrollera batteriet.",
               "too_warm": "{room} har varit för varmt i flera timmar ({temp}° mot {want}°). Kanske har ventilen fastnat öppen, eller något annat värmer rummet.",
               "not_obeying": "Elementen i {rooms} gör inte som Heat Pilot ber ({radio}). Kontrollera {radio}.",
               "not_obeying_restart": "Elementen i {rooms} gör inte som Heat Pilot ber. {radio} startas om.",
@@ -255,6 +280,8 @@ TEXT["nb"] = {"mold": "Muggfare i {room}: {hum} % fukt. Luft ut og hold rommet v
               "sensor_lost_safe": "Romføleren i {room} svarer ikke. Gulvvarmen holder trygge {temp}° til den er tilbake.",
               "battery": "{device} har {level} % igjen – bytt batteri.",
               "not_warming": "{room} blir ikke varmt ({temp}° av {want}°). Kanskje luft i radiatoren eller en ventil som har satt seg fast.",
+              "valve_low": "Ventilen i {room} er bare {valve} % åpen selv om rommet er {temp}° av {want}°. Prøv å kalibrere ventilen på termostaten.",
+              "window_lost": "Vinduskontakten {device} i {room} svarer ikke. Et åpent vindu blir ikke oppdaget – sjekk batteriet.",
               "too_warm": "{room} har vært for varmt i flere timer ({temp}° mot {want}°). Kanskje ventilen står fast åpen, eller noe annet varmer rommet.",
               "not_obeying": "Radiatorene i {rooms} gjør ikke som Heat Pilot ber om ({radio}). Sjekk {radio}.",
               "not_obeying_restart": "Radiatorene i {rooms} gjør ikke som Heat Pilot ber om. {radio} startes på nytt.",

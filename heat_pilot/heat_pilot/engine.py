@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import air, alerts, brands, discover, features, hotwater, people, plan, pricefeed, sunfeed, supply, ventilation
+from . import air, alerts, brands, discover, features, hotwater, people, plan, pricefeed, sunfeed, supply, valves, ventilation
 from .signals import Watch
 from .control import Sender, exercise_now
 from .learning import Learning, Model, seed
@@ -451,12 +451,18 @@ class Pilot:
         last_motion = self._last_motion(rooms, st)
         day = 6 <= now.hour < 23
         motion_away = plan.house_away(rooms, st, now, None) and day and not (on["people"] and not people.all_away(st, ps))
-        door_away = on["door"] and day and self.watch.door_away(self.doors, st, now, last_motion)
+        # The front door is one sign - with tracked phones it needs them too (someone sitting still in a room
+        # without a motion sensor isn't "away" because a door went 116 times a week)
+        door_away = on["door"] and day and self.watch.door_away(self.doors, st, now, last_motion) \
+            and (not on["people"] or people.all_away(st, ps))
         # Every phone away - and no movement for half an hour (someone without a tracked phone may be home).
         quiet = last_motion is None or (now - last_motion).total_seconds() >= 1800
         phones_away = on["people"] and people.all_away(st, ps) and quiet
         away = motion_away or door_away or phones_away
         self.away_why = "phones" if phones_away else "door" if door_away else "motion" if motion_away else None
+        if not self.settings.get("control_since") and any(self.mode(r["area_id"]) == "control" for r in rooms):
+            self.settings["control_since"] = now.date().isoformat()  # from here on, the meter shows what it saves
+            self.save()
         coming = people.coming_home(st, ps) if on["people"] else []
         self.coming = coming
         outdoor_now = self.outdoor()
@@ -552,7 +558,13 @@ class Pilot:
             own_hours = bool(own.get("fixed_hours")) or no_learn
             by_day = {d: (None if own_hours else self.learning.hours(a_id, d)) for d in range(7)}
             moving = any((st.get(p) or {}).get("state") == "on" or self._recent_on(st.get(p), now) for p in r["presence"])
-            heating_now = any((st.get(th["entity_id"]) or {}).get("attributes", {}).get("hvac_action") == "heating" for th in r["thermostats"])
+            # Heating now: as the valve says - or, for one that never says (an Aqara E1), by its valve position or its
+            # setpoint above the room (valves.py). Learned from: how fast the room warms, and what the sun gives.
+            heating_now = valves.heating(st, r["thermostats"], temp, self.c)
+            valve_pct = valves.room_position(st, r["thermostats"])
+            # the valve was asked to heat (its own setpoint a degree over the room): only then is a closed valve stuck
+            sps = [self.c(((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")) for th in r["thermostats"]]
+            valve_asked = temp is not None and any(sp is not None and sp >= temp + 1 for sp in sps)
             self.watch.see(r, st, now, heating_now, temp)
             signs = on["signals"] and self.watch.someone(r, st)
             controlled = self.mode(a_id) == "control"
@@ -578,6 +590,7 @@ class Pilot:
                 "floor_active": on["floor"] and r.get("floor_id") in occupied_floors,
                 "buffer": on["floor"] and on["district"] and radiators_heating and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
                 "hold_warm": drop is not None and drop < 0.5,
+                "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
             }
             want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
                                on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
@@ -594,6 +607,8 @@ class Pilot:
                 self.learning.see_presence(a_id, now, moving)
             self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
             self.learning.see_result(a_id, now, temp, want["temp"], r["cfg"]["comfort"], want["why"])
+            if not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now):
+                self.learning.see_start(a_id, now, want["why"], temp, want["temp"])  # late / early comfort starts
             self.timelines[a_id] = plan.timeline(r, r["cfg"], now, by_day, temp, rate)
             # Floor heating with a slow valve (a W600 keeps ~18 % open while the room is already over): when the room is
             # more than half a degree over, the valve is turned off (or, without an off, asked 2° less) - and back once
@@ -605,8 +620,11 @@ class Pilot:
                 want = {**want, "temp": min(want["temp"], safe), "why": "safe"}
             send = want["temp"]
             pulled = self.floor_pull.get(a_id, False)
+            rising = self._rising(a_id, now, temp)
             if r.get("heating") == "floor" and send is not None and temp is not None and want["why"] != "safe":
-                pulled = temp > send + 0.5 or (pulled and temp > send + 0.1)
+                # Off at half a degree over - or already at 0.2 over while it is still climbing (0.3°/h or more): the
+                # floor keeps giving heat for an hour after the valve closes, so waiting for +0.5 ends at +1.
+                pulled = temp > send + 0.5 or (temp > send + 0.2 and rising) or (pulled and temp > send + 0.1)
                 self.floor_pull[a_id] = pulled
                 if pulled:
                     send = max(send - 2.0, 5.0)
@@ -642,7 +660,7 @@ class Pilot:
             self.agree["checks"] += 1
             self.agree["same"] += int(same)
             out[a_id] = {"want": want, "temp": temp, "devices": devs, "calls": calls, "same": same, "mode": self.mode(a_id),
-                         "heating": heating_now, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
+                         "heating": heating_now, "valve": valve_pct, "valve_asked": valve_asked, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
                          "learned": self.learning.known(a_id), "hours_today": by_day[now.weekday()],
                          "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v}}
         self.now = out
@@ -662,6 +680,19 @@ class Pilot:
             self.model.see_day(heat_n, cold_n)
         if now.minute % 10 == 0:
             self.learning.save()
+
+    def _rising(self, a_id: str, now: datetime, temp: float | None) -> bool:
+        """The room is getting warmer by 0.3° an hour or more (over the last 30-40 minutes)."""
+        h = self.__dict__.setdefault("_temps", {}).setdefault(a_id, [])
+        ts = now.timestamp()  # (seconds, not the wall clock: the clock jumps an hour twice a year)
+        if temp is not None:
+            h.append((ts, temp))
+        h[:] = [x for x in h if ts - x[0] <= 2400]
+        old = next((x for x in h if ts - x[0] >= 1800), None)
+        if old is None or temp is None:
+            return False
+        hours = (ts - old[0]) / 3600
+        return (temp - old[1]) / hours >= 0.3
 
     @staticmethod
     def _last_motion(rooms: list[dict[str, Any]], st: dict[str, Any]) -> datetime | None:
@@ -874,6 +905,39 @@ class Pilot:
             _LOGGER.debug("No forecast", exc_info=True)
         await self.refresh_energy_pv()
 
+    async def refresh_measured(self) -> None:
+        """What it really saves, from the heat meter's and an outdoor sensor's statistics (measured.py) - a few times a day."""
+        from datetime import date as _date
+
+        from . import measured
+
+        e = (self.meter or {}).get("energy")
+        o = (self.vent or {}).get("outdoor") if getattr(self, "vent", None) else None
+        o = o or self.outdoor_stat_sensor()
+        since = self.settings.get("control_since")
+        if not any(self.mode(r["area_id"]) == "control" for r in self.found):
+            since = None  # back in shadow: nothing it controls to measure
+        if not (e and o and since):
+            self.measured = None
+            return
+        try:
+            tz = ZoneInfo(self.ha.config.get("time_zone") or "UTC")
+            unit = str(((self.ha.states.get(o) or {}).get("attributes") or {}).get("unit_of_measurement") or "")
+            self.measured = await measured.measure(self.ha, e, o, _date.fromisoformat(since), tz, fahrenheit="F" in unit)
+        except Exception:  # noqa: BLE001 - no statistics yet, or Home Assistant busy: the rule of thumb stays
+            _LOGGER.debug("Could not measure the saving", exc_info=True)
+
+    def outdoor_stat_sensor(self) -> str | None:
+        """An outdoor temperature sensor that keeps statistics (the weather entity keeps none)."""
+        import re as _re
+
+        for e, s in sorted(self.ha.states.items()):
+            a = s.get("attributes") or {}
+            if e.startswith("sensor.") and a.get("device_class") == "temperature" and a.get("state_class") == "measurement" \
+                    and _re.search(r"outdoor|outside|udend|ude_|_ude\b|aussen|außen|exterieur|utomhus|utendørs", f"{e} {a.get('friendly_name', '')}", _re.I):
+                return e
+        return None
+
     async def refresh_energy_pv(self) -> None:
         """The solar forecast set up in Home Assistant's Energy dashboard (Forecast.Solar and others), hour by hour."""
         try:
@@ -942,7 +1006,8 @@ class Pilot:
         return {"unit": "°F" if self.fahrenheit else "°C", "sent": self.sender.log[:20], "setup_done": bool(self.settings.get("setup_done")), "all_doors": [{"entity_id": e, "name": (self.ha.states.get(e) or {}).get("attributes", {}).get("friendly_name") or e} for e in self.all_doors],
                 "arm": getattr(self, "arm", None), "cold_snap": getattr(self, "cold_snap", False), "tune": features.tune_view(self.settings), "month": self.month_report(now), "floors": self.floors, "layout": self.settings.get("layout") or {}, "layout_extra": self.settings.get("layout_extra") or [], "layout_plans": self.settings.get("layout_plans") or {}, "sun": sun, "sun_source": self.sunfeed.source, "sky": self.sky(), "rooms": rooms, "unplaced": self.unplaced, "away": getattr(self, "away", False), "now": now.isoformat(),
                 "agree": round(100 * a["same"] / a["checks"]) if a["checks"] else None, "outdoor": out_t,
-                "learning": self.learning.summary(now, [r["area_id"] for r in rooms if not r.get("excluded")]),
+                "learning": {**self.learning.summary(now, [r["area_id"] for r in rooms if not r.get("excluded")]),
+                             "measured": getattr(self, "measured", None)},  # saved on the heat meter, when it can be told
                 "features": {k: {"found": bool(self.have.get(k)), "on": bool(getattr(self, "on", {}).get(k))}
                              for k in features.FEATURES if self.have.get(k)},
                 "doors": self.doors, "persons": [{"entity_id": p, "name": (self.ha.states.get(p) or {}).get("attributes", {}).get("friendly_name") or p,

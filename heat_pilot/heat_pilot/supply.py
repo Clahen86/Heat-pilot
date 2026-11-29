@@ -64,11 +64,24 @@ def find_heat_meter(entities: list[dict[str, Any]], devices: list[dict[str, Any]
         d = devs.get(dev) or {}
         named = DH_WORDS.search(" ".join(str(d.get(k) or "") for k in ("manufacturer", "model", "name")) + " " + " ".join(ents))
         out = {"supply": sup, "return": ret, "flow": first(FLOW, None, ("m³/h", "m3/h", "l/h", "l/min")),
-               "volume": first(VOLUME, None, ("m³", "m3")), "device": dev}
+               "volume": first(VOLUME, None, ("m³", "m3")), "device": dev,
+               # the heat it has delivered (GJ, MWh, kWh) - for what Heat Pilot really saves (measured.py)
+               "energy": _energy(ents, states)}
         if named or out["flow"] or out["volume"]:
             if best is None or named:
                 best = out
     return best
+
+
+def _energy(ents: list[str], states: dict[str, Any]) -> str | None:
+    """The meter's heat counter (GJ, MWh, kWh, always rising) - "total" in its name is fine here, unlike for temperatures."""
+    for x in sorted(ents):
+        a = states[x].get("attributes") or {}
+        if a.get("device_class") == "energy" and a.get("state_class") in ("total_increasing", "total") \
+                and str(a.get("unit_of_measurement") or "").lower() in ("gj", "mwh", "kwh") \
+                and not re.search(r"cool|køl|kuehl|kühl|month|year|day\b|daily", x, re.I):
+            return x
+    return None
 
 
 def _num(states: dict[str, Any], e: str | None) -> float | None:

@@ -2,6 +2,15 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.33.0 – 2026-11-29
+- Rooms with valves that never say whether they heat (Aqara E1 and others) are now seen heating – from the valve position where it is told, else from the setpoint above the room. So they learn how fast they warm up, and the sun is no longer credited with the radiator's heat
+- Warm on time: every comfort start that came late or early moves that room's next start a little, until it fits
+- New warning: a valve that stays almost closed while the room is cold and the valve is asked to heat – try calibrating it
+- New warning: a window contact that has stopped responding (an open window would go unnoticed)
+- Floor heating lets go earlier when the room is still warming up, so the floor's after-heat doesn't overshoot
+- "Everyone away" from the front door alone needs the phones to be away too, when phones are tracked
+- The saving measured on the district heating meter: heat use against the outdoor temperature before and after Heat Pilot took over, shown when there are enough days
+
 ## 0.32.1 – 2026-11-29
 - The watchdog only restarts Zigbee2MQTT, ZHA or Matter when it can help: when a thermostat answers but doesn't obey, or the whole radio is quiet. Thermostats that have fallen off the network while the rest of the radio works fine (their router – a bulb – switched off at the wall) only get the warning, instead of a restart of every device every 2 hours. Nor again when the last restart didn't bring the same ones back
 

@@ -6,6 +6,8 @@
   degree (a moving average) - so heating starts in time to be warm when the room is used.
 - What it saved and whether rooms were warm on time: degree-hours below comfort, and comfort periods that
   started warm.
+- How early to start: each comfort start that came late (minutes until the room was warm) or early (warm long before
+  it was used) moves the room's start a little - a correction on top of the minutes per degree (lead_extra).
 Kept in a file, so a restart keeps it.
 """
 
@@ -20,6 +22,9 @@ MIN_DAYS = 3        # a slot needs this many days before it's trusted
 USED = 0.25         # share of the minutes with someone in the room that makes an hour "used"
 DAY = range(6, 22)  # comfort hours are learned in the day only - night has its own temperature (and sleepers)
 DEFAULT_RATE = {"radiator": 12.0, "floor": 35.0}  # minutes per degree before anything is learned
+LEAD_STEP = 0.3                 # each start moves the correction this share of how late / early it was
+LEAD_MIN, LEAD_MAX = -60.0, 120.0  # minutes: the correction stays within this
+EARLY_OK_MIN = 20               # warm up to this long before the room is used is fine (not "early")
 
 
 def bucket(outdoor: float) -> str:
@@ -38,6 +43,8 @@ class Learning:
         self._heat: dict[str, dict[str, Any]] = {}
         self._minute: dict[str, str] = {}
         self._in_comfort: dict[str, bool] = {}
+        self._start: dict[str, dict[str, Any]] = {}  # room -> the comfort start being followed (lead_extra)
+        self._prev_why: dict[str, str] = {}
 
     def save(self) -> None:
         try:
@@ -135,6 +142,56 @@ class Learning:
         if outdoor is not None and (b := (r.get("b") or {}).get(bucket(outdoor))) and b.get("n", 0) >= 2:
             return b["per_deg"], b["n"]
         return r["per_deg"], r["n"]
+
+    # ---------- starting in time ----------
+
+    def lead_extra(self, room: str) -> float:
+        """Minutes to start earlier (or, below 0, later) than the minutes per degree say - learned from the starts."""
+        return float((self.s.get("lead") or {}).get(room, {}).get("min", 0.0))
+
+    def _move_lead(self, room: str, minutes: float) -> None:
+        r = self.s.setdefault("lead", {}).setdefault(room, {"min": 0.0, "n": 0})
+        r["min"] = round(max(LEAD_MIN, min(LEAD_MAX, r["min"] + LEAD_STEP * minutes)), 1)
+        r["n"] += 1
+
+    def see_start(self, room: str, now: datetime, why: str, temp: float | None, want: float | None) -> None:
+        """Follows each comfort start: preheat begins (its time is kept), comfort begins - warm already, and how long
+        before; or cold, and then how long until it was warm (late). Each moves the room's start correction."""
+        f = self._start.get(room)
+        if why == "preheat":
+            self._prev_why[room] = why
+            if not f or f.get("phase") != "pre":
+                self._start[room] = {"phase": "pre", "at": now.isoformat(), "warm_at": None}
+            elif f.get("warm_at") is None and temp is not None and want is not None and temp >= want - 0.3:
+                f["warm_at"] = now.isoformat()  # warm while still preheating
+            return
+        prev = self._prev_why.get(room)
+        self._prev_why[room] = why
+        starting = why in ("comfort", "comfort_evening") and prev in ("setback", "night", "sun", "preheat", "hold")
+        if starting and not (f and f.get("phase") == "pre"):
+            if temp is not None and want is not None and temp < want - 0.3:
+                self._start[room] = {"phase": "late", "at": now.isoformat()}  # no preheat at all, and cold
+            return
+        if why in ("comfort", "comfort_evening") and f and f.get("phase") == "pre":
+            if temp is not None and want is not None and temp >= want - 0.3:
+                if f.get("warm_at"):
+                    early = (now - datetime.fromisoformat(f["warm_at"])).total_seconds() / 60
+                    if early > EARLY_OK_MIN:
+                        self._move_lead(room, -(early - EARLY_OK_MIN))  # warm long before: start later next time
+                self._start.pop(room, None)
+            else:
+                self._start[room] = {"phase": "late", "at": now.isoformat()}  # cold at the start: how late?
+            return
+        if f and f.get("phase") == "late":
+            mins = (now - datetime.fromisoformat(f["at"])).total_seconds() / 60
+            if why not in ("comfort", "comfort_evening") or mins > 240:
+                self._start.pop(room, None)  # comfort ended (or a window, a manual change) before it was warm
+            elif temp is not None and want is not None and temp >= want - 0.3:
+                self._move_lead(room, mins)  # this many minutes late: start earlier next time
+                self._start.pop(room, None)
+            return
+        if f and f.get("phase") == "pre" and why not in ("preheat", "comfort", "comfort_evening"):
+            self._start.pop(room, None)  # the preheat was called off (window, away, a hold)
 
     # ---------- what it gave ----------
 

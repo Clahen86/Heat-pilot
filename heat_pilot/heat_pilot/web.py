@@ -123,7 +123,18 @@ def make_app(pilot) -> web.Application:
         return web.json_response({"past": past, "plan": pilot.timelines.get(area) or []})
 
     async def setup(req: web.Request) -> web.Response:
-        pilot.settings["setup_done"] = bool((await req.json()).get("done", True))
+        body = await req.json()
+        if "control_since" in body:  # the day Heat Pilot took over (for the measured saving) - a past date only
+            from datetime import date as _date
+
+            try:
+                d = _date.fromisoformat(str(body["control_since"])[:10])
+                if d <= _date.today():
+                    pilot.settings["control_since"] = d.isoformat()
+            except ValueError:
+                return web.json_response({"error": "YYYY-MM-DD"}, status=400)
+        else:
+            pilot.settings["setup_done"] = bool(body.get("done", True))
         pilot.save()
         return web.json_response({"ok": True})
 
