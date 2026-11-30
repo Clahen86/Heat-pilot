@@ -2,6 +2,11 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.35.0 – 2026-11-30
+- 3D house through the year: snow and a snowman in frost, autumn leaves and orange trees, blossom and flower beds in spring. Rain and snow fall, and fog and grey skies dim the light
+- Holidays in 3D: coloured Christmas lights along the roof (lit by day too), a Christmas tree with lights and a star, and a wreath on the front door. Also fireworks on New Year's Eve, Easter eggs, a Midsummer bonfire, Halloween pumpkins and a Shrovetide barrel
+- Opens without the flat house flashing first: once 3D has worked on a phone, the last picture of the 3D house shows at once and the live house takes over. The 3D code starts loading as the page opens
+
 ## 0.34.1 – 2026-11-30
 - 3D house: rooms side by side get one ordinary door between them, as in the flat house – no wall taken away between kitchen and living room any more. Inner doors have a frame and stand open, so they look like doors and not holes
 
