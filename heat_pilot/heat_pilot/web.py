@@ -258,6 +258,44 @@ def make_app(pilot) -> web.Application:
         return web.Response(text=(FRONTEND / "suggest.js").read_text(), content_type="application/javascript",
                             headers={"Cache-Control": "no-cache"})
 
+    async def house3d_js(_req: web.Request) -> web.Response:
+        return web.Response(text=(FRONTEND / "house3d.js").read_text(), content_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"})
+
+    vendor = {f.name for f in (FRONTEND / "vendor" / "three").glob("*.js")}
+
+    async def three_js(req: web.Request) -> web.Response:
+        """three.js (MIT), kept with the app: the 3D house works without the internet."""
+        name = req.match_info["name"]
+        if name not in vendor:
+            raise web.HTTPNotFound()
+        return web.Response(body=(FRONTEND / "vendor" / "three" / name).read_bytes(), content_type="application/javascript",
+                            headers={"Cache-Control": "public, max-age=86400"})
+
+    async def openings(req: web.Request) -> web.Response:
+        """Doors and windows placed by hand in the 3D house, per floor - none sent: back to the ones guessed."""
+        b = await req.json()
+        floor = str(b.get("floor") or "_")[:64]
+        allo = dict(pilot.settings.get("layout_openings") or {})
+        ops = b.get("openings")
+
+        def n(v: Any, lo: float, hi: float) -> float:
+            try:
+                return max(lo, min(hi, round(float(v), 2)))
+            except (TypeError, ValueError):
+                return lo
+
+        if ops is None:
+            allo.pop(floor, None)
+        else:
+            allo[floor] = [{"k": "window" if o.get("k") == "window" else "door", "o": "v" if o.get("o") == "v" else "h",
+                            "line": n(o.get("line"), -10, 80), "at": n(o.get("at"), -10, 80), "w": n(o.get("w"), 0.4, 20),
+                            **({"front": True} if o.get("front") else {})}
+                           for o in (ops or [])[:200] if isinstance(o, dict)]
+        pilot.settings["layout_openings"] = allo
+        pilot.save()
+        return web.json_response({"ok": True})
+
     async def support_js(_req: web.Request) -> web.Response:
         return web.Response(text=(FRONTEND / "support.js").read_text(), content_type="application/javascript",
                             headers={"Cache-Control": "no-cache"})
@@ -286,4 +324,7 @@ def make_app(pilot) -> web.Application:
     app.router.add_get("/api/suggest", suggest)
     app.router.add_post("/api/suggest", suggest)
     app.router.add_get("/suggest.js", suggest_js)
+    app.router.add_get("/house3d.js", house3d_js)
+    app.router.add_get("/vendor/three/{name}", three_js)
+    app.router.add_post("/api/openings", openings)
     return app

@@ -226,7 +226,53 @@
   .peSheet { position:fixed; left:0; right:0; bottom:0; background:var(--surface); border-radius:24px 24px 0 0; box-shadow:0 -10px 30px rgba(0,0,0,.15); padding:14px 18px 18px; max-width:720px; margin:0 auto; }
   .peSh1 { display:flex; align-items:center; gap:8px; margin-bottom:10px; } .peSh1 b { font-size:15px; } .peSh1 em { font-style:normal; margin-left:auto; font-size:12px; color:var(--muted); font-weight:600; }
   .isoWrap { position:relative; margin-top:4px; }
+  .isoWrap.is3d > svg.iso { display:none; }
+  .h3d { position:relative; border-radius:13px; overflow:hidden; touch-action:none; }
+  .h3d canvas { display:block; width:100% !important; }
+  .h3dL { position:absolute; inset:0; pointer-events:none; }
+  .h3dR { position:absolute; transform:translate(-50%,-50%); background:none; border:0; padding:4px 6px; pointer-events:auto; cursor:pointer; text-align:center; color:#fff; font:inherit; line-height:1.05; white-space:nowrap; text-shadow:0 1px 3px rgba(0,0,0,.85),0 0 10px rgba(0,0,0,.5); }
+  .h3dR b { display:block; font-size:12px; font-weight:600; } .h3dR i { display:block; font-style:normal; font-size:19px; font-weight:750; }
+  .h3dR i.heat { color:#ffa06a; } .h3dR i.ok { color:#ffd08a; } .h3dR i.low { color:#9ccfff; } .h3dR i.off { color:#c9ced6; } .h3dR.nt b { opacity:.85; }
+  .h3dBar { margin-top:8px; background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:16px; padding:10px; }
+  .h3dBar p { margin:8px 2px; font-size:12px; color:var(--muted); }
+  .h3dSeg, .h3dBtns { display:flex; gap:6px; } .h3dBtns { justify-content:flex-end; }
+  .h3dBar button { border:1px solid var(--line); background:var(--surface); color:var(--text); border-radius:10px; padding:8px 12px; font:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+  .h3dSeg button { flex:1; } .h3dSeg button.on, .h3dBtns button:not(.ghost) { background:#ff7a2f; border-color:#ff7a2f; color:#fff; }
   svg.iso { width:100%; display:block; overflow:visible; }
+  svg.iso:has(.hp-cut-scene) {
+    overflow: hidden;
+    border-radius: 13px;
+  }
+  svg.iso:has(.hp-cut-scene) .cell:hover {
+    filter: none;
+  }
+  svg.iso:has(.hp-cut-scene) .cell:not([data-room]),
+  svg.iso .hp-cut-label:not([data-room]) {
+    cursor: default;
+  }
+  svg.iso .hp-cut-label text {
+    text-anchor: middle;
+    paint-order: stroke fill;
+    stroke: rgba(30, 24, 24, .86);
+    stroke-width: 2.3px;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  svg.iso .hp-cut-name {
+    fill: #fff9ee;
+    font-weight: 700;
+  }
+  svg.iso .hp-cut-temp {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -.25px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    svg.iso .hp-cut-scene ~ g .bulb,
+    .isoWrap:has(svg.iso .hp-cut-scene) .fx i {
+      animation: none;
+    }
+  }
   svg.iso .rt { font-size:12.5px; font-weight:800; fill:var(--text); text-anchor:middle; pointer-events:none; }
   svg.iso .rn { font-size:7.8px; font-weight:650; fill:var(--muted); text-anchor:middle; pointer-events:none; }
   svg.iso .rx { font-size:9px; font-weight:650; fill:var(--muted); text-anchor:middle; letter-spacing:.3px; opacity:.8; pointer-events:none; }
@@ -665,144 +711,588 @@ const ROOM_ICON = [[/stue|living|wohn|vardag|stua|woonk|salon/i, "🛋️"], [/b
 const roomIcon = (n) => (ROOM_ICON.find(([re]) => re.test(n || "")) || [0, ""])[1];
 
 function isoHouse(rooms, sk, floorId) {
-  const items = planOf(rooms, floorId);
-  if (!items.length) return "";
-  const rectsOf = (o) => [{ x: o.x, y: o.y, w: o.w, h: o.h }, ...(o.parts || [])];
-  const all = items.flatMap(rectsOf), x0 = Math.min(...all.map((q) => q.x)), y0 = Math.min(...all.map((q) => q.y));
-  items.forEach((o) => { o.x -= x0; o.y -= y0; (o.parts || []).forEach((q) => { q.x -= x0; q.y -= y0; }); });
-  const BW = Math.max(...items.flatMap(rectsOf).map((q) => q.x + q.w)), BH = Math.max(...items.flatMap(rectsOf).map((q) => q.y + q.h));
-  const C = Math.cos(Math.PI / 6), SN = 0.5, VW = 364, VH = 290;
-  const WH = 1.25, F = 0.1, T2 = 0.16;
-  const S = Math.min((VW - 8) / ((BW + BH + 7.8) * C), (VH - 10) / ((BW + BH + 7.8) * SN + 3.4));
-  const ox = VW / 2 - ((BW - BH) / 2) * C * S, oy = 10 + 1.9 * S + 2.6 * S;
-  const P = (x, y, z = 0) => [ox + (x - y) * C * S, oy + (x + y) * SN * S - z * S];
-  const pts = (a) => a.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ");
-  const dark = !matchMedia("(prefers-color-scheme: light)").matches || document.documentElement.dataset.theme === "dark";
-  const COLS = { heat: ["#ffb07a", "#ff7a3d"], ok: ["#ffe0a8", "#ffc46b"], low: ["#cfe3ff", "#8dbcff"], off: ["#e9ecf2", "#cfd5df"], none: ["#eef0f4", "#dfe3ea"] };
-  const night = sk.time === "night" || (sk.holiday === "jul" && sk.time !== "day");
-  let defs = `<filter id="hs-sh" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="12"/></filter><filter id="hs-b6"><feGaussianBlur stdDeviation="5"/></filter>
-    <radialGradient id="hs-glow"><stop offset="0" stop-color="#ff8a3d" stop-opacity=".75"/><stop offset=".55" stop-color="#ff8a3d" stop-opacity=".25"/><stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/></radialGradient>
-    <radialGradient id="hs-cool"><stop offset="0" stop-color="#7fb2ff" stop-opacity=".45"/><stop offset="1" stop-color="#7fb2ff" stop-opacity="0"/></radialGradient>
-    <linearGradient id="hs-wN" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--wallA)"/><stop offset="1" style="stop-color:var(--wallB)"/></linearGradient>
-    <linearGradient id="hs-wW" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--wallA)"/><stop offset="1" style="stop-color:var(--wallC)"/></linearGradient>`;
-  // the garden: a lawn round the house (snow in winter), a path to the door, plants that follow the season, soft shadows
-  const snowy = sk.season === "winter" || sk.snowing || sk.holiday === "jul";
-  const rnd = (k) => { const h = Math.sin(k * 127.1 + 311.7) * 43758.5453; return h - Math.floor(h); };
-  const LAWN = snowy ? (dark ? ["#cfd8ea", "#aab6cf"] : ["#ffffff", "#e9eef6"]) : sk.season === "autumn" ? (dark ? ["#4a5530", "#384124"] : ["#cdd38a", "#aab866"])
-    : sk.season === "spring" ? (dark ? ["#2f5e3c", "#244a30"] : ["#b9e39a", "#8fcf78"]) : (dark ? ["#2c5a38", "#1f452b"] : ["#a9dc8c", "#7fc56c"]);
-  defs += `<linearGradient id="hs-lawn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${LAWN[0]}"/><stop offset="1" stop-color="${LAWN[1]}"/></linearGradient>
-    <radialGradient id="hs-bush"><stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></radialGradient>
-    <filter id="hs-soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3"/></filter>`;
-  const G = 1.9;  // the lawn reaches this far round the house
-  let g = `<polygon points="${pts([P(-G, -G), P(BW + G, -G), P(BW + G, BH + G), P(-G, BH + G)])}" transform="translate(4,14)" fill="#1b1230" opacity="${dark ? .45 : .2}" filter="url(#hs-sh)"/>`;
-  g += `<polygon points="${pts([P(-G, -G), P(BW + G, -G), P(BW + G, BH + G), P(-G, BH + G)])}" fill="url(#hs-lawn)" stroke="url(#hs-lawn)" stroke-width="14" stroke-linejoin="round"/>`;
-  g += `<polygon points="${pts([P(BW + G, -G), P(BW + G, BH + G), P(BW + G, BH + G, -.35), P(BW + G, -G, -.35)])}" fill="${LAWN[1]}" style="filter:brightness(.8)"/>`;
-  g += `<polygon points="${pts([P(-G, BH + G), P(BW + G, BH + G), P(BW + G, BH + G, -.35), P(-G, BH + G, -.35)])}" fill="${LAWN[1]}" style="filter:brightness(.9)"/>`;
-  if (!snowy) for (let k = 0; k < 70; k++) {  // tufts of grass
-    const side = k % 4, u = rnd(k), v = rnd(k + 50) * (G - .4) + .2;
-    const [gx, gy] = side === 0 ? [u * (BW + 2 * G) - G, -v] : side === 1 ? [BW + v, u * (BH + 2 * G) - G] : side === 2 ? [u * (BW + 2 * G) - G, BH + v] : [-v, u * (BH + 2 * G) - G];
-    const [a, b] = P(gx, gy); g += `<path d="M${(a - 2).toFixed(1)} ${b.toFixed(1)} l2 -4 l2 4 M${(a + 1).toFixed(1)} ${b.toFixed(1)} l2 -3" stroke="${LAWN[1]}" stroke-width="1.1" fill="none" style="filter:brightness(.82)" opacity=".8"/>`;
-  }
-  // stepping stones from the front of the house
-  [[.55, 0], [.9, .2], [1.3, -.1]].forEach(([d, sx], k) => { const [a, b] = P(BW * .45 + sx, BH + d); g += `<ellipse cx="${a.toFixed(1)}" cy="${b.toFixed(1)}" rx="${(S * .32).toFixed(1)}" ry="${(S * .17).toFixed(1)}" fill="${dark ? "#55607a" : "#e8e3ea"}" stroke="${dark ? "#3c4560" : "#d2cbd6"}" stroke-width=".8"/>`; });
-  // a tree behind the house (it follows the season) and bushes round it
-  const tree = (x, y, sc) => { const [a, b] = P(x, y); const crown = snowy ? null : sk.season === "autumn" ? ["#f0a040", "#d9682a"] : sk.season === "spring" ? ["#ffc6dd", "#9bd27a"] : ["#7fc864", "#4f9e48"];
-    let t = `<ellipse cx="${a.toFixed(1)}" cy="${(b + 2).toFixed(1)}" rx="${(14 * sc).toFixed(1)}" ry="${(5 * sc).toFixed(1)}" fill="#1b1230" opacity=".22" filter="url(#hs-soft)"/><rect x="${(a - 2 * sc).toFixed(1)}" y="${(b - 22 * sc).toFixed(1)}" width="${(4 * sc).toFixed(1)}" height="${(22 * sc).toFixed(1)}" rx="2" fill="#8a5a3a"/>`;
-    if (crown) t += `<circle cx="${a.toFixed(1)}" cy="${(b - 30 * sc).toFixed(1)}" r="${(15 * sc).toFixed(1)}" fill="${crown[1]}"/><circle cx="${(a - 7 * sc).toFixed(1)}" cy="${(b - 34 * sc).toFixed(1)}" r="${(10 * sc).toFixed(1)}" fill="${crown[0]}"/><circle cx="${a.toFixed(1)}" cy="${(b - 30 * sc).toFixed(1)}" r="${(15 * sc).toFixed(1)}" fill="url(#hs-bush)"/>`;
-    else t += `<path d="M${a.toFixed(1)} ${(b - 18 * sc).toFixed(1)} l${(-9 * sc).toFixed(1)} ${(-12 * sc).toFixed(1)} M${a.toFixed(1)} ${(b - 22 * sc).toFixed(1)} l${(8 * sc).toFixed(1)} ${(-13 * sc).toFixed(1)} M${a.toFixed(1)} ${(b - 20 * sc).toFixed(1)} l0 ${(-18 * sc).toFixed(1)}" stroke="#7a5236" stroke-width="${(2 * sc).toFixed(1)}" stroke-linecap="round"/><circle cx="${a.toFixed(1)}" cy="${(b - 38 * sc).toFixed(1)}" r="${(3 * sc).toFixed(1)}" fill="#fff"/>`;
-    return t; };
-  const bush = (x, y, sc) => { const [a, b] = P(x, y), c = snowy ? ["#f4f7fc", "#d6dfec", "#bfcbdc"] : sk.season === "autumn" ? ["#9cc25a", "#6f9a3e", "#d98a3a"] : ["#8fd06e", "#5aa84c", "#3f8a3c"];
-    const blob = (dx, dy, r, col) => `<circle cx="${(a + dx * sc).toFixed(1)}" cy="${(b + dy * sc).toFixed(1)}" r="${(r * sc).toFixed(1)}" fill="${col}"/>`;
-    return `<ellipse cx="${a.toFixed(1)}" cy="${(b + 1).toFixed(1)}" rx="${(16 * sc).toFixed(1)}" ry="${(6 * sc).toFixed(1)}" fill="#1b1230" opacity=".22" filter="url(#hs-soft)"/>`
-      + blob(-8, -6, 8, c[2]) + blob(7, -6, 8.5, c[1]) + blob(0, -11, 10, c[0]) + blob(-3, -14, 4, "rgba(255,255,255,.25)")
-      + (sk.season === "spring" ? blob(-4, -12, 1.6, "#ffb3cf") + blob(5, -9, 1.6, "#fff") + blob(1, -16, 1.6, "#ffb3cf") : "")
-      + (sk.season === "summer" ? blob(-4, -12, 1.5, "#ffe066") + blob(6, -8, 1.5, "#ff8fb3") : ""); };
-  g += tree(-1.1, -1.0, 1) + bush(BW + 1.05, -.7, .95) + bush(-1.1, BH * .25, .85);
-  const front = bush(-1.0, BH * .7, 1) + bush(BW + 1.1, BH * .5, .9) + bush(BW * .8, BH + 1.2, .8);  // in front of the house: drawn after it
-  // the house's soft shadow on the lawn (light from the north-west)
-  g += `<polygon points="${pts([P(.2, .2), P(BW + 1.1, .2), P(BW + 1.1, BH + 1.1), P(.2, BH + 1.1)])}" fill="#1b1230" opacity="${dark ? .35 : .18}" filter="url(#hs-soft)"/>`;
-  g += `<polygon points="${pts([P(BW + .4, -.4), P(BW + .4, BH + .4), P(BW + .4, BH + .4, -.8), P(BW + .4, -.4, -.8)])}" style="fill:var(--plinthR)"/>`;
-  g += `<polygon points="${pts([P(-.4, BH + .4), P(BW + .4, BH + .4), P(BW + .4, BH + .4, -.8), P(-.4, BH + .4, -.8)])}" style="fill:var(--plinthL)"/>`;
-  g += `<polygon points="${pts([P(-.4, -.4), P(BW + .4, -.4), P(BW + .4, BH + .4), P(-.4, BH + .4)])}" style="fill:var(--plinthTop)"/>`;
-  // A wall along the north (horizontal) or west (vertical) edge. An inner wall that runs out to the low front walls
-  // slopes down over its last metre, so it meets them instead of ending cut off.
-  const wall = (ax, ay, bx, by, fill) => {
-    const horiz = ay === by, len = horiz ? bx - ax : by - ay, front = horiz ? bx >= BW - .01 : by >= BH - .01;
-    const A = P(ax, ay, F), B = P(bx, by, F), At = P(ax, ay, WH);
-    const s1 = front ? Math.max(0, len - 1) : len, M = horiz ? [ax + s1, ay] : [ax, ay + s1];
-    const Mt = P(M[0], M[1], WH), Bt = P(bx, by, front ? FH : WH);
-    const cap = (p, q, zp, zq) => horiz ? [P(p, ay - T2, zp), P(q, ay - T2, zq), P(q, ay, zq), P(p, ay, zp)] : [P(ax - T2, p, zp), P(ax, p, zp), P(ax, q, zq), P(ax - T2, q, zq)];
-    const p0 = horiz ? ax : ay, pm = horiz ? M[0] : M[1], pb = horiz ? bx : by;
-    let out = `<polygon points="${pts(front ? [A, B, Bt, Mt, At] : [A, B, Bt, At])}" style="fill:${fill}"/>`;
-    out += `<polygon points="${pts(cap(p0, pm, WH, WH))}" style="fill:var(--wallCap);stroke:var(--wallLine)" stroke-width=".7"/>`;
-    if (front) out += `<polygon points="${pts(cap(pm, pb, WH, FH))}" style="fill:var(--wallCap);stroke:var(--wallLine)" stroke-width=".7"/>`;
-    return out;
-  };
-  // the stretches of an edge not shared with another part of the same room (an L-shaped room has no wall inside)
-  const open = (a, b, cuts) => { let segs = [[a, b]]; cuts.forEach(([c, d]) => { segs = segs.flatMap(([p, q]) => d <= p || c >= q ? [[p, q]] : [...(c > p ? [[p, c]] : []), ...(d < q ? [[d, q]] : [])]); }); return segs.filter(([p, q]) => q - p > .05); };
-  const FH = .5;
-  let labels = "", fx = "";
+  const plan = planOf(rooms, floorId);
   const rects = [];
-  items.forEach((o, i) => rectsOf(o).forEach((q, j) => rects.push({ o, i, j, ...q })));
-  rects.sort((a, b) => (a.x + a.y) - (b.x + b.y)).forEach((q, n) => {
-    const o = q.o, k = o.r ? roomState(o.r) : "none", [c1, c2] = COLS[k] || COLS.ok, X0 = q.x, Y0 = q.y, X1 = q.x + q.w, Y1 = q.y + q.h, id = "hr" + n;
-    const sib = rectsOf(o).filter((_, j) => j !== q.j);
-    defs += `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient><clipPath id="${id}c"><polygon points="${pts([P(X0, Y0, F), P(X1, Y0, F), P(X1, Y1, F), P(X0, Y1, F)])}"/></clipPath>`;
-    const floor = [P(X0, Y0, F), P(X1, Y0, F), P(X1, Y1, F), P(X0, Y1, F)];
-    let planks = ""; for (let v = X0 + .5; v < X1; v += .5) { const a = P(v, Y0, F), b = P(v, Y1, F); planks += `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}"/>`; }
-    const [cx, cy] = P((X0 + X1) / 2, (Y0 + Y1) / 2, F);
-    g += `<g class="cell"${o.r ? ` data-room="${esc(o.r.area_id)}"` : ""}><polygon points="${pts(floor)}" fill="url(#${id})" opacity="${dark ? .92 : 1}"/>
-      <g clip-path="url(#${id}c)"><g stroke="#fff" stroke-opacity=".26" stroke-width="1">${planks}</g>
-      ${k === "heat" ? `<ellipse class="glow2" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(q.w * S).toFixed(1)}" ry="${(q.h * S * .55).toFixed(1)}" fill="url(#hs-glow)"/>` : k === "low" ? `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(q.w * S * .9).toFixed(1)}" ry="${(q.h * S * .5).toFixed(1)}" fill="url(#hs-cool)"/>` : ""}
-      <polygon points="${pts([P(X0, Y0, F), P(X1, Y0, F), P(X1, Y0 + .9, F), P(X0, Y0 + .9, F)])}" fill="#1b1230" opacity="${dark ? .3 : .16}" filter="url(#hs-soft)"/><polygon points="${pts([P(X0, Y0, F), P(X0 + .9, Y0, F), P(X0 + .9, Y1, F), P(X0, Y1, F)])}" fill="#1b1230" opacity="${dark ? .22 : .11}" filter="url(#hs-soft)"/>
-      <polygon points="${pts(floor)}" fill="url(#hs-bush)" opacity=".5"/></g></g>`;
-    const tint = k === "heat" ? (dark ? "#5a3a2c" : "#ffe8da") : k === "low" ? (dark ? "#2c3a5a" : "#e6f0ff") : null;
-    open(X0, X1, sib.filter((s2) => Math.abs(s2.y + s2.h - Y0) < .01).map((s2) => [s2.x, s2.x + s2.w])).forEach(([a, b]) => { g += wall(a, Y0, b, Y0, tint || "url(#hs-wN)"); });
-    open(Y0, Y1, sib.filter((s2) => Math.abs(s2.x + s2.w - X0) < .01).map((s2) => [s2.y, s2.y + s2.h])).forEach(([a, b]) => { g += wall(X0, a, X0, b, tint || "url(#hs-wW)"); });
-    const win = night ? "#ffd98a" : (dark ? "#3b5a85" : "#bfe0ff");
-    if (Y0 === 0 && q.w > 2) { const m = (X0 + X1) / 2; g += `<polygon points="${pts([P(m - .6, 0, .5), P(m + .6, 0, .5), P(m + .6, 0, 1), P(m - .6, 0, 1)])}" fill="${win}" stroke="var(--wallCap)" stroke-width="2"/>`; }
-    if (X0 === 0 && q.h > 2) { const m = (Y0 + Y1) / 2; g += `<polygon points="${pts([P(0, m - .6, .5), P(0, m + .6, .5), P(0, m + .6, 1), P(0, m - .6, 1)])}" fill="${win}" stroke="var(--wallCap)" stroke-width="2"/>`; }
-    const big = rectsOf(o).reduce((m, r2, j) => r2.w * r2.h > m.a ? { a: r2.w * r2.h, j } : m, { a: -1, j: 0 }).j;
-    if (q.j !== big) return;  // one label and one set of heat waves per room, on its biggest part
-    if (k === "heat") [-10, 2, 14].forEach((dx, j) => { fx += `<path d="M${(cx + dx).toFixed(1)} ${(cy - 14).toFixed(1)} q5 -9 0 -18 q-5 -9 0 -18" class="wave" style="animation-delay:${j * .35}s"/>`; });
-    if (!o.r) { labels += `<text x="${cx.toFixed(1)}" y="${(cy + 3).toFixed(1)}" class="rx">${esc((o.name || "").toUpperCase())}</text>`; return; }
-    const col = k === "heat" ? "#ff6a2b" : k === "low" ? "#3f84f5" : k === "off" ? "#8a93a3" : "#e39a2b", nm = o.r.name.length > 14 ? o.r.name.slice(0, 13) + "…" : o.r.name, ic = roomIcon(o.r.name);
-    labels += `<g class="lab" transform="translate(${cx.toFixed(1)},${(cy - 24).toFixed(1)})" data-room="${esc(o.r.area_id)}"><line x1="0" y1="13" x2="0" y2="24" stroke="${col}" stroke-width="1.5" opacity=".6"/><circle cx="0" cy="24" r="2.6" fill="${col}"/>
-      <rect x="-37" y="-16" width="74" height="30" rx="15" class="lbg"/>${ic ? `<circle cx="-22" cy="-1" r="10" fill="${col}" opacity=".16"/><text x="-22" y="3" text-anchor="middle" font-size="10.5">${ic}</text>` : ""}
-      <text x="${ic ? 6 : 0}" y="0" class="rt">${o.r.temp == null ? "–" : num(deg(o.r.temp))}°</text><text x="${ic ? 6 : 0}" y="10" class="rn">${esc(nm)}</text></g>`;
+  plan.forEach((room, owner) => {
+    for (const part of [room, ...(room.parts || [])]) {
+      const [x, y, w, h] = [part.x, part.y, part.w, part.h].map(Number);
+      if ([x, y, w, h, x + w, y + h].every(Number.isFinite) && w > 0 && h > 0) {
+        rects.push({ owner, x, y, w, h });
+      }
+    }
   });
-  // the outer front walls: low and solid (so you look into the house), with the same white top as the others
-  g += `<polygon points="${pts([P(0, BH, 0), P(BW, BH, 0), P(BW, BH, FH), P(0, BH, FH)])}" style="fill:var(--wallB)"/>`;
-  g += `<polygon points="${pts([P(BW, 0, 0), P(BW, BH, 0), P(BW, BH, FH), P(BW, 0, FH)])}" style="fill:var(--plinthR)"/>`;
-  g += `<polygon points="${pts([P(-T2, BH, FH), P(BW, BH, FH), P(BW, BH + T2, FH), P(-T2, BH + T2, FH)])}" style="fill:var(--wallCap);stroke:var(--wallLine)" stroke-width=".7"/>`;
-  g += `<polygon points="${pts([P(BW, -T2, FH), P(BW + T2, -T2, FH), P(BW + T2, BH + T2, FH), P(BW, BH + T2, FH)])}" style="fill:var(--wallCap);stroke:var(--wallLine)" stroke-width=".7"/>`;
-  g += front;
-  // the season and the holidays, on the house itself
-  let deco = "";
-  if (sk.season === "winter" || sk.snowing || sk.holiday === "jul")
-    rects.forEach((o) => { deco += `<polyline points="${pts([P(o.x, Math.min(o.y + o.h, BH - 1), WH + .12), P(o.x, o.y, WH + .12), P(Math.min(o.x + o.w, BW - 1), o.y, WH + .12)])}" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".95"/>`; });
-  const corner = P(BW + 1.1, BH + 1.1, 0);
-  if (sk.holiday === "jul") {
-    const cl = ["#ff4d5e", "#ffd34d", "#4dff9a", "#4dc3ff", "#ff7af0"]; let n = 0;
-    const chain = (ax, ay, bx, by) => { const A = P(ax, ay, WH + .05), B = P(bx, by, WH + .05), m = Math.max(3, Math.round(Math.hypot(bx - ax, by - ay) * 2));
-      let o = `<path d="M${A[0].toFixed(1)} ${A[1].toFixed(1)} Q${((A[0] + B[0]) / 2).toFixed(1)} ${((A[1] + B[1]) / 2 + 5).toFixed(1)} ${B[0].toFixed(1)} ${B[1].toFixed(1)}" stroke="#3b3355" stroke-width=".8" fill="none" opacity=".6"/>`;
-      for (let q = 1; q < m; q++) { const t = q / m, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t + Math.sin(t * Math.PI) * 5, c = cl[n++ % 5];
-        o += `<circle class="bulb" style="animation-delay:-${(n * .37 % 1.6).toFixed(2)}s;filter:drop-shadow(0 0 4px ${c})" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2" fill="${c}"/>`; } return o; };
-    deco += chain(0, 0, BW, 0) + chain(0, 0, 0, BH);
-    items.filter((o) => o.x > 0).forEach((o) => { deco += chain(o.x, o.y, o.x, o.y + o.h); });
-    deco += `<g transform="translate(${corner[0].toFixed(1)},${corner[1].toFixed(1)})"><ellipse cy="2" rx="14" ry="5" fill="#1b1230" opacity=".2"/><polygon points="0,-46 -15,-14 15,-14" fill="#2f8a57"/><polygon points="0,-34 -19,0 19,0" fill="#27794b"/><rect x="-3" width="6" height="6" fill="#7a4b2a"/>
-      <circle class="bulb" cx="-6" cy="-22" r="2" fill="#ffd34d"/><circle class="bulb" cx="7" cy="-28" r="2" fill="#ff4d5e" style="animation-delay:-.6s"/><circle class="bulb" cx="-9" cy="-6" r="2" fill="#4dc3ff" style="animation-delay:-1s"/><circle class="bulb" cx="9" cy="-8" r="2" fill="#ffd34d" style="animation-delay:-.3s"/>
-      <circle cx="0" cy="-48" r="3.5" fill="#ffd34d" style="filter:drop-shadow(0 0 5px #ffd34d)"/></g>`;
-  } else if (sk.holiday === "halloween") {
-    deco += `<g transform="translate(${corner[0].toFixed(1)},${corner[1].toFixed(1)})" style="filter:drop-shadow(0 0 8px #ff8a1f)"><ellipse rx="13" ry="10" fill="#ff8a1f"/><path d="M-1 -10 q2 -6 6 -7" stroke="#3a7d2c" stroke-width="2.5" fill="none"/><path d="M-6 -3 l3 -3 l3 3z M3 -3 l3 -3 l3 3z M-7 3 q7 6 14 0" fill="#3a1500"/></g>`;
-  } else if (sk.holiday === "paaske") {
-    [[BW + .8, BH * .3, "#ffd34d"], [BW + .9, BH * .6, "#ff9ad5"], [BW * .4, BH + .9, "#9ad8ff"]].forEach(([x, y, c]) => { const [a, b] = P(x, y, 0); deco += `<ellipse cx="${a.toFixed(1)}" cy="${(b - 6).toFixed(1)}" rx="5" ry="7" fill="${c}" stroke="#fff" stroke-width=".8"/>`; });
-  } else if (sk.holiday === "sankthans") {
-    deco += `<g transform="translate(${corner[0].toFixed(1)},${corner[1].toFixed(1)})"><circle r="26" fill="#ff7a2f" opacity=".25" style="filter:blur(8px)"/><path d="M-8 0 l8 -22 l8 22z" fill="#ffb347"/><path d="M-4 0 l4 -13 l4 13z" fill="#fff1a8"/><path d="M-12 2 h24" stroke="#6b4423" stroke-width="3"/></g>`;
-  } else if (sk.holiday === "nytaar") {
-    [[60, 12, "#ff4d5e"], [300, 4, "#4dc3ff"], [190, 18, "#ffd34d"]].forEach(([x, y, c]) => { deco += `<g transform="translate(${x},${y})" style="filter:drop-shadow(0 0 4px ${c})">${[...Array(12)].map((_, q) => { const t = q * Math.PI / 6; return `<line x1="${(Math.cos(t) * 5).toFixed(1)}" y1="${(Math.sin(t) * 5).toFixed(1)}" x2="${(Math.cos(t) * 16).toFixed(1)}" y2="${(Math.sin(t) * 16).toFixed(1)}" stroke="${c}" stroke-width="1.6" stroke-linecap="round"/>`; }).join("")}</g>`; });
+  if (!rects.length) return "";
+
+  const dark = !matchMedia("(prefers-color-scheme: light)").matches ||
+    document.documentElement.dataset.theme === "dark";
+  const day = sk.time === "day";
+  const dusk = sk.time === "dusk";
+  const snow = sk.season === "winter" || sk.snowing || sk.holiday === "jul";
+  const left = Math.min(...rects.map(q => q.x));
+  const back = Math.min(...rects.map(q => q.y));
+  const right = Math.max(...rects.map(q => q.x + q.w)) - left;
+  const front = Math.max(...rects.map(q => q.y + q.h)) - back;
+  const eps = 1e-6;
+  rects.forEach(q => { q.x -= left; q.y -= back; });
+
+  const V = 360;
+  const ground = -.62;
+  const margin = Math.min(1.65, Math.max(.48, Math.min(right, front) * .17));
+  const raw = (x, y, z = 0) => [x - .22 * y, .13 * x + .76 * y - z];
+  const bounds = [
+    raw(-margin, front + margin), raw(right + margin, -margin),
+    raw(-margin, -margin, 1.65), raw(right + margin, front + margin, ground)
+  ];
+  const minX = bounds[0][0], maxX = bounds[1][0];
+  const minY = bounds[2][1], maxY = bounds[3][1];
+  const scale = Math.min((V - 16) / (maxX - minX), 530 / (maxY - minY));
+  const height = Math.ceil((maxY - minY) * scale + 30);
+  const px = (V - (maxX - minX) * scale) / 2 - minX * scale;
+  const py = 14 - minY * scale;
+  const P = (x, y, z) => {
+    const [u, v] = raw(x, y, z);
+    return [px + u * scale, py + v * scale];
+  };
+
+  const f = n => Number(n.toFixed(4));
+  const point = p => p.map(f).join(",");
+  const points = a => a.map(point).join(" ");
+  const poly = (a, fill, attrs = "") =>
+    `<polygon points="${points(a)}" fill="${fill}" ${attrs}/>`;
+  const path = (d, fill, attrs = "") => `<path d="${d}" fill="${fill}" ${attrs}/>`;
+  const outline = a => `M${a.map(point).join("L")}Z`;
+  const line = (a, b, color, width, attrs = "") =>
+    path(`M${point(a)}L${point(b)}`, "none", `stroke="${color}" stroke-width="${width}" ${attrs}`);
+  const rect = (x, y, w, h, fill, attrs = "") =>
+    `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" fill="${fill}" ${attrs}/>`;
+  const ellipse = (x, y, rx, ry, fill, attrs = "") =>
+    `<ellipse cx="${f(x)}" cy="${f(y)}" rx="${f(rx)}" ry="${f(ry)}" fill="${fill}" ${attrs}/>`;
+  const group = (attrs, content) => `<g ${attrs}>${content}</g>`;
+  const move = (p, content) => group(`transform="translate(${point(p)})"`, content);
+  const plane = (x, y, w, h, z = 0) =>
+    [P(x, y, z), P(x + w, y, z), P(x + w, y + h, z), P(x, y + h, z)];
+  const rnd = n => {
+    const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+
+  const id = name => `hp-cutaway-${name}`;
+  const url = name => `url(#${id(name)})`;
+  const states = {
+    heat: ["#783d21", "#d88a49", "#ff913f", "#a57458", "#ffae67"],
+    ok:   ["#72563f", "#b69163", "#ffc36b", "#a38b70", "#ffd38d"],
+    low:  ["#344456", "#627e9b", "#77baff", "#546980", "#a1ceff"],
+    off:  ["#525255", "#777370", "#a4a3a4", "#777473", "#d1caca"],
+    none: ["#645441", "#92785d", "#cfb490", "#94816d", "#dfc7aa"]
+  };
+  const terrain = snow
+    ? day ? (dark ? ["#8f9eaf", "#cbd6df"] : ["#c0ccd6", "#eef1ee"])
+      : dusk ? ["#3f516c", "#8e9aaf"] : ["#24354c", "#556c87"]
+    : ({
+      spring: day ? ["#687d56", "#bdc99b"] : ["#304946", "#637b64"],
+      summer: day ? ["#566c3e", "#a0ad75"] : ["#263d36", "#546b50"],
+      autumn: day ? ["#776443", "#c4a16d"] : ["#403b36", "#78654e"]
+    }[sk.season] || ["#455b45", "#8a9a72"]);
+  const linear = (name, a, b) =>
+    `<linearGradient id="${id(name)}" x2=".25" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`;
+  const glow = (name, color, opacity) =>
+    `<radialGradient id="${id(name)}"><stop stop-color="${color}" stop-opacity="${opacity}"/><stop offset=".56" stop-color="${color}" stop-opacity="${opacity * .42}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>`;
+  const pattern = (name, w, h, body, transform = "") =>
+    `<pattern id="${id(name)}" patternUnits="userSpaceOnUse" width="${w}" height="${h}" ${transform}>${body}</pattern>`;
+  let defs = linear("ground", terrain[1], terrain[0]) +
+    linear("brick", dark ? "#8b503d" : "#a06048", dark ? "#492c2b" : "#633d33") +
+    linear("glass", day ? "#a3bac6" : "#39475e", day ? "#607d8c" : "#d89a56") +
+    linear("door", "#584137", "#292327") +
+    linear("steel", "#ced3cf", "#7b8888") +
+    glow("shadow", "#10202a", .54) +
+    glow("spill", "#ffb86d", day ? .17 : .64);
+  for (const [name, [shade, lit, light]] of Object.entries(states)) {
+    defs += linear(`floor-${name}`, lit, shade) +
+      glow(`light-${name}`, light, name === "heat" ? .9 : name === "low" ? .58 : .47);
   }
-  return `<svg viewBox="0 0 ${VW} ${VH}" class="iso" role="img"><defs>${defs}</defs>${g}${fx}${deco}${labels}</svg>`;
+  defs += pattern("planks", 2.4, .76,
+    path("M0 .19H2.4M0 .38H2.4M0 .57H2.4M.55 0V.19M1.69 .19V.38M1.03 .38V.57M2.13 .57V.76",
+      "none", 'stroke="#2b1d17" stroke-opacity=".35" stroke-width=".017"') +
+    path("M0 .08Q.38 .062 .81 .081T1.48 .08M.23 .3Q.69 .283 1.31 .3M.87 .47Q1.46 .452 1.99 .47M.12 .69H1.24",
+      "none", 'stroke="#fff2ce" stroke-opacity=".20" stroke-width=".011"'),
+    `patternTransform="matrix(${f(scale)} ${f(.13 * scale)} ${f(-.22 * scale)} ${f(.76 * scale)} ${f(px)} ${f(py)})"`);
+  defs += pattern("tile", .41, .41,
+    path("M0 0H.41V.41", "none", 'stroke="#e8dbcd" stroke-opacity=".44" stroke-width=".024"'),
+    `patternTransform="matrix(${f(scale)} ${f(.13 * scale)} ${f(-.22 * scale)} ${f(.76 * scale)} ${f(px)} ${f(py)})"`);
+  defs += pattern("mortar", .49, .236,
+    path("M0 0H.49M0 .118H.49M.245 0V.118M0 .118V.236", "none",
+      'stroke="#e3c4a8" stroke-opacity=".51" stroke-width=".015"') +
+    path("M.027 .043H.202M.27 .079H.444M.053 .187H.422", "none",
+      'stroke="#392320" stroke-opacity=".23" stroke-width=".014"'));
+
+  const meta = plan.map((o, owner) => {
+    const name = String(o.r?.name ?? o.name ?? "");
+    const state = o.r ? roomState(o.r) : "none";
+    return {
+      name, state: states[state] ? state : "none",
+      icon: roomIcon(name), r: o.r,
+      tap: o.r ? ` data-room="${esc(o.r.area_id)}"` : "",
+      parts: rects.filter(q => q.owner === owner).sort((a, b) => b.w * b.h - a.w * a.h)
+    };
+  });
+
+  // Sweep each axis along rectangle edges. Identical occupants on both sides
+  // have a continuous floor, including when two parts overlap.
+  const edges = [];
+  for (const alongX of [true, false]) {
+    const spans = rects.map(q => ({
+      a: alongX ? q.x : q.y,
+      b: alongX ? q.x + q.w : q.y + q.h,
+      lo: alongX ? q.y : q.x,
+      hi: alongX ? q.y + q.h : q.x + q.w,
+      owner: q.owner
+    }));
+    const cuts = values => values.sort((a, b) => a - b)
+      .filter((v, i, arr) => i === 0 || v - arr[i - 1] > eps);
+    for (const at of cuts(spans.flatMap(q => [q.lo, q.hi]))) {
+      const crossing = spans.filter(q => q.lo <= at + eps && q.hi >= at - eps);
+      const ends = cuts(crossing.flatMap(q => [q.a, q.b]));
+      let prev;
+      for (let i = 1; i < ends.length; i++) {
+        const a = ends[i - 1], b = ends[i], mid = (a + b) / 2;
+        const minus = new Set(), plus = new Set();
+        for (const q of crossing) {
+          if (q.a >= mid || q.b <= mid) continue;
+          if (q.lo < at - eps) minus.add(q.owner);
+          if (q.hi > at + eps) plus.add(q.owner);
+        }
+        const m = [...minus].find(owner => !plus.has(owner));
+        const p = [...plus].find(owner => !minus.has(owner));
+        if ((m === undefined && p === undefined) ||
+            (minus.size && plus.size && (m === undefined || p === undefined))) {
+          prev = undefined;
+          continue;
+        }
+        if (prev && prev.m === m && prev.p === p) {
+          prev.b = b;
+        } else {
+          prev = { alongX, at, a, b, m, p, outer: !minus.size || !plus.size };
+          edges.push(prev);
+        }
+      }
+    }
+  }
+  const coord = (e, u, v = 0) => e.alongX ? [u, e.at + v] : [e.at + v, u];
+  const edgeP = (e, u, z, v = 0) => P(...coord(e, u, v), z);
+  const depth = (x, y) => .13 * x + .76 * y;
+  const entrance = edges
+    .filter(e => e.alongX && e.outer && e.m !== undefined && e.b - e.a >= .86)
+    .sort((a, b) => {
+      const score = e => e.at - Math.abs((e.a + e.b) / 2 - right / 2) * .12 +
+        (meta[e.m].icon === "🚪" ? 1.4 : 0);
+      return score(b) - score(a);
+    })[0];
+  const middle = e => (e.a + e.b) / 2;
+  const doorAt = entrance
+    ? Math.max(entrance.a + .43, Math.min(entrance.b - .43, right / 2))
+    : right / 2;
+
+  const groundShape = rects.map(q =>
+    outline(plane(q.x - .14, q.y - .10, q.w + .39, q.h + .42, ground))).join("");
+  let garden = rect(0, 0, V, height, url("ground"));
+  let grains = "", highlights = "";
+  for (let i = 0; i < 145; i++) {
+    const x = rnd(i + 17) * V, y = rnd(i + 201) * height;
+    const r = .25 + rnd(i + 601) * 1.65;
+    grains += `M${point([x, y])}l${f(r * 1.9)},${f(-r * .18)}`;
+    if (i % 3 === 0) highlights += `M${point([x, y + 1.8])}h${f(r * 1.4)}`;
+  }
+  garden += path(grains, "none", 'stroke="#17272d" stroke-opacity=".17" stroke-width="1" stroke-linecap="round"') +
+    path(highlights, "none", 'stroke="#fff8e5" stroke-opacity=".28" stroke-width="1.2" stroke-linecap="round"') +
+    path(groundShape, "#18232b", 'opacity=".43"');
+  const ellipseAt = (where, rx, ry, fill, attrs = "") =>
+    ellipse(where[0], where[1], rx, ry, fill, attrs);
+
+  if (entrance) {
+    if (!day) garden += ellipseAt(P(doorAt, entrance.at + margin * .43, ground),
+      Math.max(4, scale * .78), Math.max(3, scale * margin * .58), url("spill"));
+    for (let i = 3; i >= 0; i--) {
+      const y = entrance.at + margin * (.12 + .22 * i);
+      const w = i === 0 ? 1 : .67;
+      const slab = plane(doorAt - w / 2 + (i % 2) * .045, y, w, margin * .15, ground + .065);
+      garden += poly(slab, snow ? "#777e87" : "#8d8373",
+        'stroke="#303338" stroke-opacity=".55" stroke-width=".65"');
+    }
+  }
+
+  const plant = (x, y, size, seed) => {
+    const colors = snow ? ["#293f43", "#465e63", day ? "#e5eced" : "#a1b3c7"]
+      : sk.season === "autumn" ? ["#473e32", "#896043", "#bd8a50"]
+      : sk.season === "spring" ? ["#355143", "#65855a", "#dfb5bd"]
+      : ["#304638", "#4c6a4c", "#71926a"];
+    const s = Math.min(22, Math.max(4, scale * size));
+    let body = ellipse(0, 1, s, s * .33, url("shadow"));
+    for (let i = 0; i < 9; i++) {
+      const u = (rnd(seed + i) - .5) * s * 1.43;
+      const v = -(rnd(seed + i + 81) * .5 + .09) * s;
+      const r = s * (.19 + rnd(seed + i + 19) * .16);
+      body += ellipse(u, v, r, r * .74, colors[i % 2]) +
+        ellipse(u - r * .13, v - r * .36, r * .74, r * .41, colors[2], 'opacity=".83"');
+    }
+    return move(P(x, y, ground), body);
+  };
+  garden += plant(.18, -margin * .55, .68, 19) +
+    plant(right * .74, -margin * .62, .71, 58) +
+    plant(right + margin * .51, front * .4, .59, 71) +
+    plant(-margin * .49, front * .65, .53, 113) +
+    plant(right * .83, front + margin * .34, .67, 137);
+  if (snow) {
+    const s = Math.min(24, Math.max(8, scale * .85));
+    garden += group(`transform="translate(${point(P(-margin * .58, margin * .66, ground))}) scale(${f(s / 24)})"`,
+      path("M-4 1Q0-9 0-24L-8-33M0-18L10-27L17-36M0-22L3-40M-5-29L-15-33M7-24L16-25M2-32L-4-43",
+        "none", 'stroke="#303840" stroke-width="2" stroke-linecap="round"') +
+      path("M-2-2L1-22L4-38M8-26L16-34", "none",
+        'stroke="#a6b6c6" stroke-opacity=".59" stroke-width=".75"'));
+  }
+
+  let floors = "";
+  for (const m of meta) {
+    if (!m.parts.length) continue;
+    const d = m.parts.map(q => outline(plane(q.x, q.y, q.w, q.h))).join("");
+    const material = m.icon === "🛁" || m.icon === "🧺" ? "tile" : "planks";
+    floors += group(`class="cell"${m.tap}`,
+      path(d, url(`floor-${m.state}`)) +
+      path(d, url(`light-${m.state}`), 'pointer-events="none"') +
+      path(d, url(material), 'pointer-events="none"'));
+  }
+
+  const scene = [];
+  const add = (x, y, art) => scene.push({ depth: depth(x, y), art });
+  let bulbCount = 0;
+  const bulb = (p, color, r) => {
+    const delay = (bulbCount++ * .29) % 1.6;
+    return ellipseAt(p, r * 2.4, r * 2.4, url("spill")) +
+      ellipseAt(p, r, r, color, `class="bulb" style="animation-delay:-${f(delay)}s"`);
+  };
+  const doors = new Set();
+
+  for (const e of edges) {
+    const span = e.b - e.a;
+    const center = middle(e);
+    const near = e.m !== undefined;
+    const outward = near ? 1 : -1;
+    const facade = e.outer && near;
+    const state = meta[e.p ?? e.m].state;
+    const plaster = states[state][3];
+    const top = facade ? (e === entrance ? .59 : .48)
+      : e.outer ? 1.22 : (e.alongX ? .64 : .79);
+    const bottom = facade ? ground : 0;
+    const thickness = Math.min(.15, span * .32);
+    const inner = e.outer ? 0 : -thickness / 2;
+    const outer = e.outer ? outward * thickness : thickness / 2;
+    const faceAt = facade ? outer : (e.outer ? 0 : outer);
+    const A = (u, z) => edgeP(e, u, z, faceAt);
+    const face = (a, b, lo, hi, fill, attrs = "") =>
+      poly([A(a, lo), A(b, lo), A(b, hi), A(a, hi)], fill, attrs);
+    const surface = (a, b, lo, hi, content) => {
+      const origin = A(a, hi);
+      const [ux, uy] = e.alongX ? [scale, .13 * scale] : [-.22 * scale, .76 * scale];
+      return group(`transform="matrix(${f(ux)} ${f(uy)} 0 ${f(scale)} ${point(origin).replace(",", " ")})"`,
+        content(b - a, hi - lo));
+    };
+    const wall = (a, b, hi) => {
+      const cap = [edgeP(e, a, hi, inner), edgeP(e, b, hi, inner),
+        edgeP(e, b, hi, outer), edgeP(e, a, hi, outer)];
+      let art = face(a, b, bottom, hi, facade ? url("brick") : plaster);
+      if (facade) {
+        art += surface(a, b, bottom, hi, (w, h) => rect(0, 0, w, h, url("mortar"))) +
+          face(a, b, bottom, bottom + .105, "#504b4b");
+      } else {
+        art += face(a, b, 0, .075, "#3d322f", 'opacity=".54"') +
+          face(a, b, hi * .70, hi, "#ffe7c5", 'opacity=".12"');
+        if (!e.outer) {
+          art += poly([edgeP(e, a, 0, inner), edgeP(e, b, 0, inner),
+            edgeP(e, b, hi, inner), edgeP(e, a, hi, inner)],
+            states[meta[e.m].state][3]);
+        }
+      }
+      art += poly([edgeP(e, a, bottom, inner), edgeP(e, a, bottom, outer),
+        edgeP(e, a, hi, outer), edgeP(e, a, hi, inner)], "#766458");
+      return art + poly(cap, dark ? "#d5c1aa" : "#ecddc7") +
+        line(cap[0], cap[1], "#fff1d7", .6, 'opacity=".65"');
+    };
+
+    const pair = e.outer ? "" : `${Math.min(e.m, e.p)}/${Math.max(e.m, e.p)}`;
+    let art;
+    if (pair && !doors.has(pair) && span >= 1.32) {
+      doors.add(pair);
+      const d = Math.min(.76, span * .43) / 2;
+      const u = e.alongX ? center + span * .09 : center - span * .11;
+      art = wall(e.a, u - d, top) + wall(u + d, e.b, top) +
+        poly([edgeP(e, u - d, .006, inner), edgeP(e, u + d, .006, inner),
+          edgeP(e, u + d, .006, outer), edgeP(e, u - d, .006, outer)], "#8c7058");
+    } else {
+      art = wall(e.a, e.b, top);
+    }
+
+    if (e === entrance) {
+      art += surface(doorAt - .34, doorAt + .34, ground + .09, top - .10, (w, h) =>
+        rect(-.033, -.033, w + .066, h + .066, "#252323") +
+        rect(0, 0, w, h, url("door")) +
+        rect(w * .69, .055, w * .19, h - .12, url("glass")) +
+        rect(w * .56, h * .55, .062, .025, "#dbb479"));
+      const lamp = A(doorAt - .41, top - .17);
+      if (!day) art += ellipseAt(lamp, scale * .32, scale * .31, url("spill"));
+      art += move(lamp, rect(-1.5, -2.2, 3, 3.9, "#392e2a", 'rx=".7"') +
+        rect(-1.1, .8, 2.2, 1, "#ffdaa0"));
+    } else if (e.outer && span > 1.23) {
+      const count = Math.min(3, Math.max(1, Math.floor(span / 2.5)));
+      const w = Math.min(1.18, span / count * .70);
+      for (let i = 0; i < count; i++) {
+        const u = e.a + span * (i + .5) / count;
+        const lo = facade ? -.35 : .54;
+        const hi = facade ? .24 : 1.06;
+        if (!day && facade) {
+          garden += ellipseAt(edgeP(e, u, ground, margin * .40), scale * w * .73,
+            scale * margin * .42, url("spill"));
+        }
+        art += surface(u - w / 2, u + w / 2, lo, hi, (ww, hh) =>
+          rect(-.045, -.04, ww + .09, hh + .08, "#392c29") +
+          rect(0, 0, ww, hh, url("glass")) +
+          path(`M.05 .04H${f(ww * .49)}L.05 ${f(hh * .71)}Z`, "#e4eff9", 'opacity=".18"') +
+          rect(ww * .48, 0, .038, hh, "#392f2e") +
+          rect(-.08, hh, ww + .16, .048, dark ? "#c8b09b" : "#e4d0bc"));
+      }
+    }
+
+    if (sk.holiday === "jul" && e.outer && span > .55) {
+      const n = Math.min(12, Math.max(2, Math.round(span * 2.1)));
+      const wire = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        wire.push(A(e.a + span * (.05 + .90 * t), top - .055 - Math.sin(Math.PI * t) * .10));
+      }
+      art += path(`M${wire.map(point).join("L")}`, "none", 'stroke="#3b3330" stroke-width=".6"');
+      wire.forEach((p, i) => { art += bulb(p, i % 5 === 2 ? "#ff9965" : "#ffe1a1", 1.15); });
+    }
+    add(...coord(e, center, facade ? outward * .055 : 0), art);
+  }
+
+  const box = (x, y, w, h, base, top, colors) => {
+    const a = plane(x, y, w, h, top), b = plane(x, y, w, h, base);
+    return poly([a[1], a[2], b[2], b[1]], colors[2]) +
+      poly([a[2], a[3], b[3], b[2]], colors[1]) +
+      poly(a, colors[0], 'stroke="#2b211d" stroke-opacity=".19" stroke-width=".45"') +
+      line(a[3], a[2], "#fff5de", .48, 'opacity=".32"');
+  };
+
+  for (const m of meta) {
+    const q = m.parts[0];
+    if (!q || scale * Math.min(q.w, q.h) < 18) continue;
+    const s = Math.min(1, q.w / 3.25, q.h / 3.00);
+    const x = q.x + .17 * s, y = q.y + .18 * s;
+    const fabric = m.state === "low" ? ["#8e9caa", "#617181", "#485766"]
+      : ["#baa087", "#8e7058", "#6d5546"];
+    const cream = ["#ddd0bb", "#b8a28c", "#96806c"];
+    const wood = ["#a77c55", "#79543c", "#5c3e32"];
+    const pale = ["#c6b8a4", "#a08e7e", "#76675f"];
+    const darkWood = ["#625146", "#483b35", "#352d2b"];
+    const B = (u, v, w, h, base, top, colors) =>
+      box(x + s * u, y + s * v, s * w, s * h, s * base, s * top, colors);
+    const on = (u, v, z = 0) => P(x + s * u, y + s * v, s * z);
+    const rug = (u, v, w, h) => poly(plane(x + s * u, y + s * v, s * w, s * h, .008),
+      m.state === "low" ? "#aeb7be" : "#cfb293",
+      'opacity=".49" stroke="#ded2bd" stroke-opacity=".45" stroke-width=".45"');
+    const shadow = (u, v, w, h) =>
+      ellipseAt(on(u, v), s * scale * w, s * scale * h, url("shadow"));
+    const store = (u, v, art) => add(x + s * u, y + s * v, art);
+    const lamp = (u, v, z) => {
+      const head = on(u, v, z);
+      const r = Math.max(1.1, s * scale * .115);
+      return line(on(u, v, z - .28), head, "#534038", .85) +
+        (!day ? ellipseAt(head, r * 4.3, r * 4.1, url("spill")) : "") +
+        ellipseAt(head, r, r * .80, "#ffe1a1");
+    };
+
+    if (m.icon === "🛋️") {
+      floors += rug(.26, .48, 2.15, 1.46);
+      store(1.05, .72, shadow(1.07, .54, 1.02, .35) +
+        B(.08, .10, 1.92, .73, .055, .30, fabric) +
+        B(.08, .10, 1.92, .18, .29, .68, fabric) +
+        B(.23, .31, .78, .45, .29, .38, fabric) +
+        B(1.03, .31, .78, .45, .29, .38, fabric) +
+        B(.08, .30, .15, .50, .29, .53, fabric) +
+        B(1.81, .30, .19, .50, .29, .53, fabric) +
+        B(.36, .33, .29, .21, .38, .46, cream));
+      store(1.43, 1.39, shadow(1.43, 1.38, .62, .32) +
+        B(1.04, 1.22, .06, .07, .02, .31, darkWood) +
+        B(1.72, 1.48, .06, .07, .02, .31, darkWood) +
+        B(.99, 1.17, .85, .43, .30, .38, wood));
+      store(2.31, .35, shadow(2.31, .31, .22, .10) + lamp(2.31, .31, .93) +
+        line(on(2.31, .31), on(2.31, .31, .66), "#534038", .9));
+    } else if (m.icon === "🍳") {
+      store(1.2, .65, shadow(1.22, .39, 1.32, .25) +
+        B(.06, .06, 2.55, .54, 0, .79, wood) +
+        B(.06, .06, 2.55, .57, .79, .85, pale) +
+        B(.22, .13, .47, .34, .85, .865, ["#626b6d", "#4b5356", "#41464a"]) +
+        B(.28, .19, .34, .22, .865, .878, ["#888e8d", "#60686a", "#676d6e"]) +
+        B(1.40, .14, .55, .34, .85, .865, ["#423d39", "#2f2e2d", "#302c2b"]) +
+        [.12, .37].map(u => ellipseAt(on(1.40 + u, .30, .869),
+          s * scale * .087, s * scale * .051, "#252625", 'stroke="#77736d" stroke-width=".45"')).join("") +
+        [0.68, 1.32, 1.96].map(u => line(on(u, .60, .19), on(u, .60, .76), "#50392d", .66)).join(""));
+      store(1.53, 1.70, shadow(1.49, 1.61, .78, .31) +
+        B(1.11, 1.48, .10, .11, 0, .62, darkWood) +
+        B(1.88, 1.66, .10, .11, 0, .62, darkWood) +
+        B(.95, 1.27, 1.15, .61, .61, .70, wood) +
+        ellipseAt(on(1.50, 1.53, .72), s * scale * .13, s * scale * .069, "#dbc193"));
+    } else if (m.icon === "🛁") {
+      const shower = ["#c0c3b7", "#92938a", "#74796f"];
+      store(1.65, .91, shadow(1.15, .56, 1.12, .35) +
+        B(.05, .09, .56, .53, 0, .68, pale) +
+        B(.11, .15, .42, .39, .68, .73, cream) +
+        ellipseAt(on(.32, .34, .737), s * scale * .13, s * scale * .067, "#998c7e") +
+        B(.91, .09, .95, .84, 0, .082, shower) +
+        poly([on(.91, .09, .08), on(1.86, .09, .08), on(1.86, .09, 1.43), on(.91, .09, 1.43)],
+          "#aebdc3", 'fill-opacity=".28" stroke="#555e60" stroke-width=".75"') +
+        poly([on(1.86, .09, .08), on(1.86, .93, .08), on(1.86, .93, 1.43), on(1.86, .09, 1.43)],
+          "#b9c7ce", 'fill-opacity=".23" stroke="#555e60" stroke-width=".75"') +
+        line(on(1.52, .13, .19), on(1.52, .13, 1.22), "#555653", .85) +
+        ellipseAt(on(1.50, .27, 1.22), s * scale * .10, s * scale * .055, "#686763"));
+    } else if (m.icon === "💻") {
+      floors += rug(.29, .36, 1.95, 1.40);
+      store(1.03, .72, shadow(1.02, .46, .91, .31) +
+        B(.24, .14, .09, .54, 0, .63, darkWood) +
+        B(1.64, .14, .09, .54, 0, .63, darkWood) +
+        B(.18, .09, 1.63, .64, .63, .72, wood) +
+        B(.88, .34, .44, .29, .72, .746, ["#555b61", "#373c40", "#292e35"]) +
+        poly([on(.88, .34, .746), on(1.32, .34, .746), on(1.32, .30, 1.02), on(.88, .30, 1.02)],
+          "#333d47", 'stroke="#8b969c" stroke-width=".55"') +
+        lamp(.43, .35, 1.03));
+      store(1.10, 1.31, shadow(1.15, 1.17, .35, .18) +
+        B(1.05, 1.09, .12, .13, .01, .36, darkWood) +
+        B(.87, .91, .48, .47, .35, .44, fabric) +
+        B(.87, 1.29, .48, .09, .44, .78, fabric));
+    } else if (m.icon === "🚪") {
+      floors += rug(.16, .30, .50, 1.81);
+      store(.77, .52, B(.82, .04, 1.05, .37, 0, .38, darkWood) +
+        B(.82, .04, 1.05, .37, .38, .44, wood));
+    } else if (m.icon === "📦" || m.icon === "🧺") {
+      store(.84, .65, shadow(.84, .49, .78, .30) +
+        B(.11, .09, .69, .62, 0, .71, pale) +
+        B(.84, .09, .62, .52, 0, .51, wood) +
+        B(.90, .15, .46, .38, .51, .71, cream));
+    } else if (m.r || m.icon === "🛏️" || m.icon === "🧸") {
+      floors += rug(.11, .34, 2.09, 1.98);
+      store(.96, 1.94, shadow(.94, 1.10, .82, .74) +
+        B(.08, .12, 1.56, 1.85, .05, .23, wood) +
+        B(.08, .085, 1.56, .09, .20, .76, darkWood) +
+        B(.13, .18, 1.47, 1.73, .23, .38, cream) +
+        B(.22, .25, .59, .39, .38, .49, cream) +
+        B(.92, .25, .59, .39, .38, .49, cream) +
+        B(.12, .77, 1.50, 1.16, .36, .43, fabric) +
+        B(.12, .74, 1.50, .14, .43, .47, cream));
+      store(1.95, .54, B(1.76, .14, .42, .40, .025, .39, wood) + lamp(1.98, .32, .66));
+    }
+  }
+
+  let decoration = "";
+  const holidayX = entrance ? doorAt : right * .50;
+  const holidayY = (entrance ? entrance.at : front) + margin * .58;
+  const anchor = P(right + margin * .55, front * .80, ground);
+  if (sk.holiday === "jul") {
+    const s = Math.min(1.12, Math.max(.45, scale * .043));
+    let tree = ellipse(0, 1, 14, 4, url("shadow")) + rect(-1.8, -6, 3.6, 7, "#644534");
+    tree += path("M0-38L-5-27-4-26-9-18-7-17-13-7Q0-1 13-7L7-17 9-18 4-26 5-27Z", "#284438") +
+      path("M0-38L4-27 6-21 5-20 11-9Q6-6 1-8L-1-15 0-23Z", "#466458") +
+      path("M0-36L-4-27 1-28 4-26ZM-4-24L-8-18-2-19 1-22ZM-8-15L-12-8-3-9 0-12Z",
+        day ? "#e7eeea" : "#9cabb6");
+    [[0, -37], [-4, -23], [5, -18], [-7, -12], [3, -9]].forEach((p, i) => {
+      tree += bulb(p, i % 2 ? "#ff996a" : "#ffdfa1", 1.4);
+    });
+    decoration = move(anchor, group(`transform="scale(${f(s)})"`, tree));
+  } else if (sk.holiday === "nytaar") {
+    for (const [x, y, color] of [[42, 24, "#ffd091"], [309, 36, "#f8bbbb"]]) {
+      let rays = "";
+      for (let i = 0; i < 11; i++) {
+        const a = i * 2 * Math.PI / 11, r = 9 + rnd(i + x) * 8;
+        rays += `M${point([Math.cos(a) * 4, Math.sin(a) * 4])}L${point([Math.cos(a) * r, Math.sin(a) * r])}`;
+      }
+      decoration += move([x, y], ellipse(0, 0, 20, 20, url("spill")) +
+        path(rays, "none", `stroke="${color}" stroke-width="1.05" stroke-linecap="round"`));
+    }
+  } else if (sk.holiday === "fastelavn") {
+    decoration = move(anchor, path("M0-27V-15M-12 1V-26H11V1", "none",
+      'stroke="#5f4740" stroke-width="1.35"') +
+      path("M-6-16Q0-19 6-16L7-10 5-5Q0-3-5-5L-7-10Z", "#9b714d",
+        'stroke="#554134" stroke-width=".85"') +
+      path("M-6-13Q0-11 6-13M-6-8Q0-6 6-8", "none", 'stroke="#e2ad74" stroke-width=".9"') +
+      path("M-11-25L-6-20-3-25 2-20 6-25 10-21", "none", 'stroke="#d69e91" stroke-width="1.6"'));
+  } else if (sk.holiday === "paaske") {
+    decoration = move(P(holidayX + .42, holidayY, ground), ellipse(0, 1, 11, 3.4, url("shadow")) +
+      path("M-9-5Q-8 4 0 4Q8 4 9-5Z", "#9d7250") +
+      ellipse(-5, -7, 2.9, 4.1, "#edc47f") + ellipse(0, -9, 3.1, 4.7, "#a8bed4") +
+      ellipse(5, -7, 2.9, 4.1, "#d397ac"));
+  } else if (sk.holiday === "sankthans") {
+    decoration = move(anchor, ellipse(0, -4, 24, 16, url("spill")) +
+      path("M-9 1L8-3M-8-3L8 1", "none", 'stroke="#594135" stroke-width="2.3" stroke-linecap="round"') +
+      path("M-7-2Q-12-8-4-15Q-4-9 0-12Q5-16 2-22Q15-12 7-3Z", "#ea813d") +
+      path("M-3-2Q-7-7-1-11Q-1-6 2-7L4-12Q8-6 4-2Z", "#ffdd91"));
+  } else if (sk.holiday === "halloween") {
+    decoration = move(P(holidayX + .46, holidayY, ground), ellipse(0, -4, 16, 12, url("spill")) +
+      ellipse(0, -4, 9, 6, "#a94925") + ellipse(0, -4, 6, 6, "#d87735") +
+      path("M0-9Q-1-13 3-14", "none", 'stroke="#626449" stroke-width="1.8"') +
+      path("M-5-5L-3-8-1-5ZM1-5L3-8 5-5ZM-5-3Q0 3 5-3Z", "#ffcf76"));
+  }
+
+  let labels = "";
+  const used = [];
+  const overlap = (a, b) =>
+    Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
+    Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const fitName = (name, width, size) => {
+    const measure = value => Array.from(value).reduce((sum, char) =>
+      sum + (/\s/.test(char) ? .31 : /[ilI.,'’]/.test(char) ? .32 :
+        /[MWØÆ@]/.test(char) ? .88 : /[^\u0000-\u024f]/u.test(char) ? 1 : .59), 0) * size;
+    const chars = Array.from(name);
+    while (chars.length && measure(chars.join("") + (chars.length < Array.from(name).length ? "…" : "")) > width) {
+      chars.pop();
+    }
+    const shown = chars.join("").trimEnd() + (chars.join("") === name ? "" : "…");
+    return { shown, w: Math.min(width, measure(shown) + 3) };
+  };
+  for (const m of meta.slice().sort((a, b) =>
+    (a.parts[0]?.w * a.parts[0]?.h || 0) - (b.parts[0]?.w * b.parts[0]?.h || 0))) {
+    const q = m.parts[0];
+    if (!q) continue;
+    const temp = m.r ? `${num(deg(m.r.temp))}°` : "";
+    const partWidth = (q.w + .22 * q.h) * scale;
+    const nameSize = partWidth < 62 ? 11 : 12.5;
+    const title = `${m.name}${temp ? ` · ${temp}` : ""}`;
+    const { shown, w } = fitName(m.name, Math.min(123, Math.max(38, partWidth * .94)), nameSize);
+    const hitW = Math.max(35, w + 8, temp.length * 9.6 + 8);
+    const hitH = m.r ? 34 : 19;
+    const candidates = [[.57, .60], [.36, .63], [.72, .64], [.54, .37], [.51, .80]];
+    let best;
+    for (const [u, v] of candidates) {
+      const [x, y] = P(q.x + q.w * u, q.y + q.h * v);
+      const cx = Math.max(hitW / 2 + 3, Math.min(V - hitW / 2 - 3, x));
+      const cy = Math.max(hitH / 2 + 3, Math.min(height - hitH / 2 - 3, y));
+      const bounds = { x: cx - hitW / 2, y: cy - hitH / 2, w: hitW, h: hitH };
+      const penalty = used.reduce((sum, b) => sum + overlap(bounds, b), 0);
+      if (!best || penalty < best.penalty) best = { cx, cy, bounds, penalty };
+      if (!penalty) break;
+    }
+    used.push(best.bounds);
+    const accent = states[m.state][4];
+    labels += group(`class="lab hp-cut-label"${m.tap} transform="translate(${point([best.cx, best.cy])})"`,
+      `<title>${esc(title)}</title>` +
+      rect(-hitW / 2, -hitH / 2, hitW, hitH, "transparent", m.r ? 'pointer-events="all"' : "") +
+      `<text class="hp-cut-name" y="${m.r ? -4 : 4}" font-size="${nameSize}">${esc(shown)}</text>` +
+      (m.r ? `<text class="hp-cut-temp" y="13" fill="${accent}">${esc(temp)}</text>` : ""));
+  }
+
+  scene.sort((a, b) => a.depth - b.depth);
+  const heading = meta.filter(m => m.parts.length).map(m => m.name).filter(Boolean).join(", ");
+  return `<svg viewBox="0 0 ${V} ${height}" class="iso" role="img"${heading ? ` aria-label="${esc(heading)}"` : ""}>` +
+    `<defs>${defs}</defs>` +
+    group('class="hp-cut-scene" pointer-events="none"', garden) + floors +
+    group('pointer-events="none"', scene.map(o => o.art).join("") + decoration) +
+    labels + "</svg>";
 }
 // ---- "Fit the plan": drag the rooms to where they are on your own floor plan (top-down, in metres) ----
 const TP_T = {
@@ -815,6 +1305,76 @@ const TP_T = {
   fr: { addPart: "+ Partie", delPart: "Retirer la partie", edit: "Ajuster le plan", title: "Ajuster le plan", hint: "Glissez une pièce pour la déplacer · glissez un coin pour l'agrandir", done: "Terminé", cancel: "Annuler", image: "📐 Plan derrière", imageOff: "Retirer le plan", imageSize: "Largeur du plan", add: "+ Pièce sans thermostat", addQ: "Nom de la pièce (ex. Entrée)", rotate: "↻ Pivoter", name: "Nom", del: "Supprimer", noThermo: "Sans thermostat", m: "m", reset: "Recommencer", resetQ: "Remettre toutes les pièces de cet étage en grille ?" },
 };
 const TP = () => TP_T[LANG] || TP_T.en;
+// The house in 3D (house3d.js, three.js kept with the app): drawn from your plan, over the flat house, when the
+// phone can draw 3D and every room on the floor has its place. Doors and windows can be moved by hand. ?flat=1 keeps
+// the flat house.
+const T3_T = {
+  da: { btn: "Døre og vinduer", door: "Dør", win: "Vindue", hint: "Tryk på en væg for at sætte en dør eller et vindue · tryk på en for at fjerne den · træk for at flytte", save: "Gem", cancel: "Annullér", reset: "Gæt igen" },
+  en: { btn: "Doors and windows", door: "Door", win: "Window", hint: "Tap a wall to put a door or window there · tap one to remove it · drag to move it", save: "Save", cancel: "Cancel", reset: "Guess again" },
+  de: { btn: "Türen und Fenster", door: "Tür", win: "Fenster", hint: "Tippe auf eine Wand für eine Tür oder ein Fenster · tippe darauf zum Entfernen · ziehe zum Verschieben", save: "Speichern", cancel: "Abbrechen", reset: "Neu raten" },
+  sv: { btn: "Dörrar och fönster", door: "Dörr", win: "Fönster", hint: "Tryck på en vägg för en dörr eller ett fönster · tryck på en för att ta bort den · dra för att flytta", save: "Spara", cancel: "Avbryt", reset: "Gissa igen" },
+  nb: { btn: "Dører og vinduer", door: "Dør", win: "Vindu", hint: "Trykk på en vegg for en dør eller et vindu · trykk på en for å fjerne den · dra for å flytte", save: "Lagre", cancel: "Avbryt", reset: "Gjett igjen" },
+  nl: { btn: "Deuren en ramen", door: "Deur", win: "Raam", hint: "Tik op een muur voor een deur of raam · tik erop om te verwijderen · sleep om te verplaatsen", save: "Opslaan", cancel: "Annuleren", reset: "Opnieuw raden" },
+  fr: { btn: "Portes et fenêtres", door: "Porte", win: "Fenêtre", hint: "Touchez un mur pour une porte ou une fenêtre · touchez-la pour l'enlever · glissez pour la déplacer", save: "Enregistrer", cancel: "Annuler", reset: "Deviner à nouveau" },
+};
+const T3 = () => T3_T[LANG] || T3_T.en;
+let h3d = null, h3dLoading = false, h3dFailed = false, h3dSig = "", h3dEditing = false;
+function house3dCtx() {
+  const rooms = data.rooms.filter((r) => !r.excluded);
+  const floors = (data.floors || []).filter((f) => rooms.some((r) => r.floor_id === f.floor_id));
+  const shown = floors.length ? rooms.filter((r) => r.floor_id === floorSel).concat(floors.length === 1 ? rooms.filter((r) => !floors.some((f) => f.floor_id === r.floor_id)) : []) : rooms;
+  const plan = planOf(shown, floors.length ? floorSel : null);
+  if (plan.length < 2 || plan.some((o) => o.auto)) return null;  // not drawn yet: the flat house shows them
+  const rect = (o) => [{ x: o.x, y: o.y, w: o.w, h: o.h }, ...(o.parts || []).map((q) => ({ x: q.x, y: q.y, w: q.w, h: q.h }))];
+  const sk = skyNow();
+  return {
+    rooms: plan.map((o) => o.r ? { id: o.r.area_id, name: o.r.name, temp: o.r.temp, kind: o.r.kind, state: roomState(o.r), rects: rect(o) }
+      : { id: "x:" + o.extra.id, name: o.extra.name, extra: true, rects: rect(o) }),
+    openings: (data.layout_openings || {})[floorSel || "_"] || null,
+    sky: { time: sk.time, season: sk.season, holiday: sk.holiday, snowing: sk.snowing },
+    fmt: (t) => num(deg(t)) + "°", onRoom: (id) => openRoom(id), shot: new URLSearchParams(location.search).has("shot3d"),
+  };
+}
+function attach3d() {
+  const wrap = document.querySelector(".isoWrap");
+  if (!wrap || h3dFailed || new URLSearchParams(location.search).has("flat")) return;
+  const ctx = house3dCtx(), btn = document.querySelector("[data-edit3d]");
+  if (!ctx) { wrap.classList.remove("is3d"); if (h3d) h3d.el.remove(); h3dSig = ""; return; }
+  const sig = JSON.stringify({ ...ctx, fmt: 0, onRoom: 0 });
+  const show = () => { wrap.classList.add("is3d"); if (btn) { btn.hidden = false; btn.onclick = () => edit3d(true); } };
+  if (h3d) { h3d.attach(wrap); show(); if (sig !== h3dSig && !h3dEditing) { h3dSig = sig; h3d.update(ctx); } return; }
+  if (h3dLoading) return;
+  h3dLoading = true;
+  import("./house3d.js").then((m) => {
+    h3dLoading = false;
+    const w = document.querySelector(".isoWrap"), c = house3dCtx();
+    if (!w || !c) return;
+    h3d = m.mount(w, c);
+    if (!h3d) { h3dFailed = true; return; }
+    h3dSig = JSON.stringify({ ...c, fmt: 0, onRoom: 0 }); attach3d();
+  }).catch(() => { h3dLoading = false; h3dFailed = true; });
+}
+function edit3d(on) {
+  if (!h3d) return;
+  h3dEditing = on;
+  document.querySelector(".h3dBar")?.remove();
+  h3d.edit(on);
+  if (!on) return;
+  const k = T3(), bar = document.createElement("div"); bar.className = "h3dBar";
+  bar.innerHTML = `<div class="h3dSeg"><button data-k="door" class="on">🚪 ${k.door}</button><button data-k="window">🪟 ${k.win}</button></div>
+    <p>${k.hint}</p><div class="h3dBtns"><button data-a="reset" class="ghost">${k.reset}</button><button data-a="cancel" class="ghost">${k.cancel}</button><button data-a="save">${k.save}</button></div>`;
+  h3d.el.after(bar);
+  bar.querySelectorAll("[data-k]").forEach((b) => b.onclick = () => { bar.querySelectorAll("[data-k]").forEach((x) => x.classList.toggle("on", x === b)); h3d.kind(b.dataset.k); });
+  bar.querySelector('[data-a="reset"]').onclick = () => h3d.reset();
+  bar.querySelector('[data-a="cancel"]').onclick = () => { h3d.cancel(); bar.remove(); h3dEditing = false; };
+  bar.querySelector('[data-a="save"]').onclick = async () => {
+    const ops = h3d.openings();
+    bar.remove(); h3d.edit(false); h3dEditing = false;
+    data.layout_openings = { ...(data.layout_openings || {}), [floorSel || "_"]: ops };
+    await api("/api/openings", { floor: floorSel || "_", openings: ops });
+  };
+}
+
 let ed = null;
 const snap = (v) => Math.round(v * 4) / 4;
 const fm = (v) => num(v, v % 1 ? (v * 2 % 1 ? 2 : 1) : 0);
@@ -1018,7 +1578,7 @@ function nowTab(rooms) {
       <div class="chips2">${chips}</div>
       ${floors.length > 1 ? `<div class="seg2">${floors.map((f) => `<button data-floor="${esc(f.floor_id)}" class="${f.floor_id === floorSel ? "on" : ""}">${esc(cap(f.name))} · ${rooms.filter((r) => r.floor_id === f.floor_id).length}</button>`).join("")}</div>` : ""}
       <div class="isoWrap">${heroFx(sk)}${isoHouse(shown, sk, floors.length ? floorSel : null)}</div>
-      <div class="isoTools"><div class="legend2"><span><i style="background:#ff7a2f"></i>${T.lgHeat}</span><span><i style="background:#ffb547"></i>${T.lgOk}</span><span><i style="background:#3aa0ff"></i>${T.lgLow}</span></div><button class="editPlan" data-editplan>✎ ${TP().edit}</button></div>
+      <div class="isoTools"><div class="legend2"><span><i style="background:#ff7a2f"></i>${T.lgHeat}</span><span><i style="background:#ffb547"></i>${T.lgOk}</span><span><i style="background:#3aa0ff"></i>${T.lgLow}</span></div><button class="editPlan" data-edit3d hidden>🚪 ${T3().btn}</button><button class="editPlan" data-editplan>✎ ${TP().edit}</button></div>
     </div>
     <div class="card status"><div class="dotc">${FLAME}</div><div><h2>${esc(sentence(rooms))}</h2><p>${T.heroP}${data.agree != null ? " · " + T.agree.replace("{x}", data.agree) : ""}</p></div></div>
     ${alertsCard()}
@@ -1165,6 +1725,7 @@ function render() {
   document.querySelectorAll("[data-room]").forEach((el) => el.onclick = () => openRoom(el.dataset.room));
   document.querySelectorAll("[data-floor]").forEach((b) => b.onclick = () => { floorSel = b.dataset.floor; render(); });
   document.querySelectorAll("[data-editplan]").forEach((b) => b.onclick = () => planEditor(true));
+  if (tab === "now") attach3d();
   const ash = document.getElementById("allshadow"); if (ash) ash.onclick = async () => { await api("/api/mode", { area_id: null, mode: "shadow" }); load(); };
   const actl = document.getElementById("allcontrol"); if (actl) actl.onclick = async () => { if (!confirm(T.ctlHouseQ)) return; await api("/api/mode", { area_id: "*", mode: "control" }); load(); };
   document.querySelectorAll("[data-tune]").forEach((b) => b.onclick = async () => { await api("/api/tune", { key: b.dataset.tune, value: Number(b.dataset.v) }); load(); });

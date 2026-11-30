@@ -2,6 +2,12 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.34.0 – 2026-11-30
+- The house in 3D: your floor plan with walls, doors, windows and furniture, real light and soft shadows, each room's warmth as a glow in the floor and its temperature on top. Turn and zoom it with your fingers, tap a room to open it. Evenings light up the windows, and Christmas brings lights along the walls. A phone that can't draw 3D keeps the flat house
+- Doors and windows: guessed from your plan, and moved by hand under "Doors and windows" – tap a wall to put one there, tap one to remove it, drag to move it. Kept per floor
+- The flat house got brick walls, floors, furniture and lit windows
+- Rooms: a heat pump's settings, cars and override entities that show up as thermostats are no longer taken for rooms
+
 ## 0.33.0 – 2026-11-29
 - Rooms with valves that never say whether they heat (Aqara E1 and others) are now seen heating – from the valve position where it is told, else from the setpoint above the room. So they learn how fast they warm up, and the sun is no longer credited with the radiator's heat
 - Warm on time: every comfort start that came late or early moves that room's next start a little, until it fits
