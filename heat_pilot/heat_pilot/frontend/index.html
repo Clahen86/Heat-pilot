@@ -1,6 +1,7 @@
 <!doctype html>
 <html>
 <head>
+<link rel="modulepreload" href="house3d.js"><link rel="modulepreload" href="vendor/three/three.module.min.js">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Varmepilot</title>
@@ -227,6 +228,7 @@
   .peSh1 { display:flex; align-items:center; gap:8px; margin-bottom:10px; } .peSh1 b { font-size:15px; } .peSh1 em { font-style:normal; margin-left:auto; font-size:12px; color:var(--muted); font-weight:600; }
   .isoWrap { position:relative; margin-top:4px; }
   .isoWrap.is3d > svg.iso { display:none; }
+  .h3dWait { aspect-ratio:1.2; border-radius:13px; overflow:hidden; background:linear-gradient(160deg,#1c2640,#2c3a5c); } .h3dWait img { width:100%; height:100%; object-fit:cover; display:block; }
   .h3d { position:relative; border-radius:13px; overflow:hidden; touch-action:none; }
   .h3d canvas { display:block; width:100% !important; }
   .h3dL { position:absolute; inset:0; pointer-events:none; }
@@ -1319,6 +1321,12 @@ const T3_T = {
 };
 const T3 = () => T3_T[LANG] || T3_T.en;
 let h3d = null, h3dLoading = false, h3dFailed = false, h3dSig = "", h3dEditing = false;
+const LS3 = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } };
+// 3D has worked on this phone before, and this floor can be drawn: the flat house isn't drawn at all
+const use3d = () => !h3dFailed && !new URLSearchParams(location.search).has("flat") && (h3d || LS3("hp3d") === "1") && !!house3dCtx();
+const snap3d = () => LS3("hp3dSnap:" + (floorSel || "_"));
+let snapTimer = 0;
+const keepSnap = () => { clearTimeout(snapTimer); snapTimer = setTimeout(() => { const u = h3d && h3d.snapshot(); if (u && u.length < 600000) LS3("hp3dSnap:" + (floorSel || "_"), u); }, 1500); };
 function house3dCtx() {
   const rooms = data.rooms.filter((r) => !r.excluded);
   const floors = (data.floors || []).filter((f) => rooms.some((r) => r.floor_id === f.floor_id));
@@ -1331,7 +1339,7 @@ function house3dCtx() {
     rooms: plan.map((o) => o.r ? { id: o.r.area_id, name: o.r.name, temp: o.r.temp, kind: o.r.kind, state: roomState(o.r), rects: rect(o) }
       : { id: "x:" + o.extra.id, name: o.extra.name, extra: true, rects: rect(o) }),
     openings: (data.layout_openings || {})[floorSel || "_"] || null,
-    sky: { time: sk.time, season: sk.season, holiday: sk.holiday, snowing: sk.snowing },
+    sky: { time: sk.time, season: sk.season, phase: seasonOf(sk.now)[1], holiday: sk.holiday, snowing: sk.snowing, rain: sk.rain, cond: sk.cond, outdoor: data.outdoor },
     fmt: (t) => num(deg(t)) + "°", onRoom: (id) => openRoom(id), shot: new URLSearchParams(location.search).has("shot3d"),
   };
 }
@@ -1342,7 +1350,7 @@ function attach3d() {
   if (!ctx) { wrap.classList.remove("is3d"); if (h3d) h3d.el.remove(); h3dSig = ""; return; }
   const sig = JSON.stringify({ ...ctx, fmt: 0, onRoom: 0 });
   const show = () => { wrap.classList.add("is3d"); if (btn) { btn.hidden = false; btn.onclick = () => edit3d(true); } };
-  if (h3d) { h3d.attach(wrap); show(); if (sig !== h3dSig && !h3dEditing) { h3dSig = sig; h3d.update(ctx); } return; }
+  if (h3d) { wrap.querySelector(".h3dWait")?.remove(); h3d.attach(wrap); show(); if (sig !== h3dSig && !h3dEditing) { h3dSig = sig; h3d.update(ctx); keepSnap(); } return; }
   if (h3dLoading) return;
   h3dLoading = true;
   import("./house3d.js").then((m) => {
@@ -1350,9 +1358,10 @@ function attach3d() {
     const w = document.querySelector(".isoWrap"), c = house3dCtx();
     if (!w || !c) return;
     h3d = m.mount(w, c);
-    if (!h3d) { h3dFailed = true; return; }
+    if (!h3d) { h3dFailed = true; LS3("hp3d", null); render(); return; }
+    LS3("hp3d", "1"); keepSnap();
     h3dSig = JSON.stringify({ ...c, fmt: 0, onRoom: 0 }); attach3d();
-  }).catch(() => { h3dLoading = false; h3dFailed = true; });
+  }).catch(() => { h3dLoading = false; h3dFailed = true; LS3("hp3d", null); render(); });
 }
 function edit3d(on) {
   if (!h3d) return;
@@ -1577,7 +1586,8 @@ function nowTab(rooms) {
       <div class="h2sub">${HOLI[sk.holiday] ? HOLI[sk.holiday] + " " : ""}${T.houseAll || ""}${heating ? ` · <b>${T.mHeating}: ${heating}</b>` : ""}</div>
       <div class="chips2">${chips}</div>
       ${floors.length > 1 ? `<div class="seg2">${floors.map((f) => `<button data-floor="${esc(f.floor_id)}" class="${f.floor_id === floorSel ? "on" : ""}">${esc(cap(f.name))} · ${rooms.filter((r) => r.floor_id === f.floor_id).length}</button>`).join("")}</div>` : ""}
-      <div class="isoWrap">${heroFx(sk)}${isoHouse(shown, sk, floors.length ? floorSel : null)}</div>
+      ${use3d() ? `<div class="isoWrap is3d">${h3d ? "" : `<div class="h3dWait">${snap3d() ? `<img src="${snap3d()}" alt="">` : ""}</div>`}</div>`
+        : `<div class="isoWrap">${heroFx(sk)}${isoHouse(shown, sk, floors.length ? floorSel : null)}</div>`}
       <div class="isoTools"><div class="legend2"><span><i style="background:#ff7a2f"></i>${T.lgHeat}</span><span><i style="background:#ffb547"></i>${T.lgOk}</span><span><i style="background:#3aa0ff"></i>${T.lgLow}</span></div><button class="editPlan" data-edit3d hidden>🚪 ${T3().btn}</button><button class="editPlan" data-editplan>✎ ${TP().edit}</button></div>
     </div>
     <div class="card status"><div class="dotc">${FLAME}</div><div><h2>${esc(sentence(rooms))}</h2><p>${T.heroP}${data.agree != null ? " · " + T.agree.replace("{x}", data.agree) : ""}</p></div></div>
