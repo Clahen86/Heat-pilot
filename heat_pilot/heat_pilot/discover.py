@@ -36,6 +36,25 @@ FLOOR_WORDS = re.compile(r"floor|gulv|fußboden|golv|plancher|vloer|underfloor",
 ELECTRIC_WORDS = re.compile(r"electric|elektris|el-gulv|elgulv|elektrisch|électrique|elektrisk", re.I)
 
 
+# Not a room's thermostat, though Home Assistant calls it "climate" (#81): a heat pump's settings put out as climate
+# entities (Husdata H66: summer mode, holiday mode, alarm reset, curve …), a car's climate, a helper's override.
+CAR_PLATFORMS = {"vag_connect", "pycupra", "volkswagencarnet", "volkswagen_we_connect_id", "audiconnect", "skodaconnect", "myskoda",
+                 "tesla_custom", "tesla_fleet", "teslemetry", "tessie", "kia_uvo", "hyundai_kia_connect", "bmw_connected_drive",
+                 "mercedes_me", "mbapi2020", "renault", "polestar_api", "toyota", "nissan_leaf", "mg_saic", "volvo", "volvooncall",
+                 "fordpass", "smart", "byd", "zeekr", "leafspy", "porscheconnect"}
+NOT_THERMOSTAT = re.compile(r"warm_?water|hot_?water|varmt_?vand|varmtvand|varmvatten|summer|sommer|holiday|ferie|vacation|"
+                            r"alarm|reset|curve|kurve|parallel|influence|difference|max_?pow|external_control|override|"
+                            r"climatisation|climatization|klimatisering", re.I)
+
+
+def not_a_thermostat(eid: str, attrs: dict[str, Any], platform: str | None) -> bool:
+    """A climate entity that isn't a room's heating: a car, a heat pump's setting, a range no room has (0-1, 0-1440 - °F homes go to about 95)."""
+    if platform in CAR_PLATFORMS or NOT_THERMOSTAT.search(f"{eid} {attrs.get('friendly_name', '')}"):
+        return True
+    lo, hi = attrs.get("min_temp"), attrs.get("max_temp")
+    return isinstance(hi, (int, float)) and (hi <= 10 or hi > 130) or isinstance(lo, (int, float)) and lo < 0
+
+
 def _area_of(e: dict[str, Any], devices: dict[str, dict[str, Any]]) -> str | None:
     return e.get("area_id") or (devices.get(e.get("device_id") or "") or {}).get("area_id")
 
@@ -62,7 +81,8 @@ def find(areas: list[dict[str, Any]], devices_list: list[dict[str, Any]], entiti
     climate_devs = {e.get("device_id") for es in by_area.values() for e in es if e["entity_id"].startswith("climate.") and e.get("device_id")}
     rooms = []
     for area, ents in sorted(by_area.items(), key=lambda kv: area_name.get(kv[0], kv[0]).lower()):
-        climates = [e for e in ents if e["entity_id"].startswith("climate.") and e.get("platform") not in brands.GROUP_PLATFORMS]
+        climates = [e for e in ents if e["entity_id"].startswith("climate.") and e.get("platform") not in brands.GROUP_PLATFORMS
+                    and not not_a_thermostat(e["entity_id"], states[e["entity_id"]].get("attributes") or {}, e.get("platform"))]
         if not climates:
             continue
         name = area_name.get(area, area)
@@ -122,6 +142,8 @@ def find(areas: list[dict[str, Any]], devices_list: list[dict[str, Any]], entiti
             continue
         d = devices.get(e.get("device_id") or "") or {}
         attrs = states[eid].get("attributes") or {}
+        if not_a_thermostat(eid, attrs, e.get("platform")):
+            continue
         name = attrs.get("friendly_name") or eid
         prof = brands.profile(e.get("platform"), d.get("model") or d.get("model_id"), d.get("manufacturer"))
         rooms.append({"area_id": "climate:" + eid, "name": name, "kind": room_kind(name) if room_kind(name) != "other" else "living",
