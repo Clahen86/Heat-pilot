@@ -57,7 +57,6 @@ function gridOf(rooms) {
 // (wide between living room and kitchen), the front door in the entrance, a window about every 2.5 m outside.
 export function guessOpenings(rooms) {
   const segs = gridOf(rooms), byId = Object.fromEntries(rooms.map((r) => [r.id, r]));
-  const open = (id) => ["hall", "living", "kitchen"].includes(byId[id]?.k);
   const out = [];
   const runs = (list) => {  // consecutive segments on one line
     list.sort((s, t) => s.at - t.at); const rs = []; let cur = [];
@@ -66,16 +65,14 @@ export function guessOpenings(rooms) {
   };
   const pairs = new Map();
   for (const s of segs) if (!s.ext) { const p = `${[s.a, s.b].sort().join("|")}|${s.o}|${s.line}`; if (!pairs.has(p)) pairs.set(p, []); pairs.get(p).push(s); }
+  // a door between rooms that share a wall - as in the flat house - never a wall taken away
   const doorDone = new Set();
   for (const [p, list] of pairs) {
-    const [a, b] = p.split("|"); if (!open(a) && !open(b)) continue;
-    const pair = [a, b].sort().join("|");
-    for (const run of runs(list)) {
-      const len = run.length * U; if (len < 1.0 || doorDone.has(pair)) continue;
-      const wide = ["living", "kitchen"].includes(byId[a]?.k) && ["living", "kitchen"].includes(byId[b]?.k) && a !== b;
-      const w = wide ? Math.max(1, len - 0.6) : 0.9, mid = (run[0].at + run[run.length - 1].at) / 2;
-      out.push({ k: "door", o: run[0].o, line: run[0].line, at: mid, w }); doorDone.add(pair);
-    }
+    const [a, b] = p.split("|"), pair = [a, b].sort().join("|");
+    if (doorDone.has(pair)) continue;
+    const run = runs(list).sort((x, y) => y.length - x.length)[0];
+    if (run.length * U < 1.3) continue;
+    out.push({ k: "door", o: run[0].o, line: run[0].line, at: (run[0].at + run[run.length - 1].at) / 2, w: 0.85 }); doorDone.add(pair);
   }
   const ext = {};
   for (const s of segs) if (s.ext) (ext[`${s.o}|${s.line}`] = ext[`${s.o}|${s.line}`] || []).push(s);
@@ -190,7 +187,7 @@ export function mount(el, ctx) {
       black: M({ color: 0x1c1d20, roughness: 0.4 }), counter: M({ color: 0x3b3e44, roughness: 0.35 }), cabinet: M({ color: 0xe8e2d8, roughness: 0.5 }),
       plant: M({ color: 0x3f7d48, roughness: 0.9 }), pot: M({ color: 0xb9744d, roughness: 0.9 }), water: M({ color: 0x9fd0e6, roughness: 0.1 }),
       win: new THREE.MeshStandardMaterial({ color: 0x332211, emissive: dark ? 0xffa94d : 0x223344, emissiveIntensity: dark ? 1.1 : 0.25 }),
-      frame: M({ color: 0xf5f2ec, roughness: 0.5 }), door: M({ color: 0x3a2a20, roughness: 0.6 }), stone: M({ color: 0x9a968f }),
+      frame: M({ color: 0xf5f2ec, roughness: 0.5 }), leaf: M({ color: 0xf2eee8, roughness: 0.45 }), door: M({ color: 0x3a2a20, roughness: 0.6 }), stone: M({ color: 0x9a968f }),
       lamp: new THREE.MeshStandardMaterial({ color: 0xfff1d6, emissive: 0xffc27a, emissiveIntensity: dark ? 1.6 : 0.3 }),
       bulb: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffcf80, emissiveIntensity: 3 }),
     };
@@ -296,6 +293,13 @@ export function mount(el, ctx) {
         if (ext) { const tx = T.brick.clone(); tx.needsUpdate = true; tx.repeat.set(len / 1.2, HW / 0.6); mat = [M2(tx), M2(tx), MAT.top, MAT.top, M2(tx), M2(tx)]; }
         const piece = (y0, y1) => { const m = new THREE.Mesh(new THREE.BoxGeometry(sx + (s0.o === "h" ? 0.002 : 0), y1 - y0, sz + (s0.o === "v" ? 0.002 : 0)), mat); m.position.set(wx(cx), (y0 + y1) / 2 + 0.06, wz(cz)); m.castShadow = m.receiveShadow = true; m.userData.seg = run; walls.add(m); return m; };
         if (kind === "wall") piece(0, ext ? HW : HW - 0.1);
+        else if (kind === "gap") {  // an inner door: frame, threshold and the door standing open
+          const along = (u, n) => s0.o === "h" ? [wx(u), wz(s0.line + n)] : [wx(s0.line + n), wz(u)];
+          for (const u of [from, to]) { const [px, pz] = along(u, 0); const post = new THREE.Mesh(new THREE.BoxGeometry(s0.o === "h" ? 0.06 : t + 0.04, HW - 0.1, s0.o === "h" ? t + 0.04 : 0.06), MAT.frame); post.position.set(px, (HW - 0.1) / 2 + 0.06, pz); post.castShadow = true; walls.add(post); }
+          const [tx, tz] = along(mid, 0), th = new THREE.Mesh(new THREE.BoxGeometry(s0.o === "h" ? len : t, 0.015, s0.o === "h" ? t : len), MAT.woodL); th.position.set(tx, 0.065, tz); walls.add(th);
+          const side = s0.a ? -1 : 1, lw = len - 0.08, [lx, lz] = along(from + 0.04, side * lw / 2);
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(s0.o === "h" ? 0.04 : lw, HW - 0.15, s0.o === "h" ? lw : 0.04), MAT.leaf); leaf.position.set(lx, (HW - 0.15) / 2 + 0.07, lz); leaf.castShadow = leaf.receiveShadow = true; walls.add(leaf);
+        }
         else if (kind === "win") {
           piece(0, 0.45); piece(1.15, HW);
           const g = new THREE.Mesh(new THREE.BoxGeometry(s0.o === "h" ? len : 0.04, 0.7, s0.o === "h" ? 0.04 : len), MAT.win); g.position.set(wx(cx), 0.86, wz(cz)); walls.add(g);

@@ -2,6 +2,9 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.34.1 – 2026-11-30
+- 3D house: rooms side by side get one ordinary door between them, as in the flat house – no wall taken away between kitchen and living room any more. Inner doors have a frame and stand open, so they look like doors and not holes
+
 ## 0.34.0 – 2026-11-30
 - The house in 3D: your floor plan with walls, doors, windows and furniture, real light and soft shadows, each room's warmth as a glow in the floor and its temperature on top. Turn and zoom it with your fingers, tap a room to open it. Evenings light up the windows, and Christmas brings lights along the walls. A phone that can't draw 3D keeps the flat house
 - Doors and windows: guessed from your plan, and moved by hand under "Doors and windows" – tap a wall to put one there, tap one to remove it, drag to move it. Kept per floor
