@@ -492,11 +492,17 @@ class Pilot:
         self.cooling_now = self.cooling.see(self.meter, st, now) if on["district"] else None
         self.cooling_info = self.cooling.summary(now, need, dh.get("penalty"), dh.get("bonus")) if on["district"] else None
         spread = on["district"] and supply.poor_cooling(self.cooling_info, need)
-        level = None
+        level = level_hp = None
         if on["price"]:
             prices, _ = pricefeed.collect(st, self.price_entity, [], tz)
             level = supply.price_level(prices, now)
+            level_hp = supply.price_level(prices, now, self.cop_at)  # what an hour costs a heat pump: price ÷ its efficiency then
+            self.levels_at = lambda t, _p=prices: (supply.price_level(_p, t), supply.price_level(_p, t, self.cop_at))
+        else:
+            self.levels_at = lambda t: (None, None)
         self.price_level = level
+        self.price_level_hp = level_hp
+        self._lv_cache = {}
         hw_cfg = self.settings.get("hotwater") or {}
         hw_state = self.settings.setdefault("hotwater_state", {})
         hot_before = hw_state.get("hot")
@@ -623,7 +629,7 @@ class Pilot:
                 want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
                                    on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
                                    is_summer, holiday, bool(on["people"] and people.owners_away(st, r.get("owner"))),
-                                   bool(coming), level if supply.is_electric(r) else None, spread, cooling, extra, by_day)
+                                   bool(coming), self.room_level(r, level, level_hp), spread, cooling, extra, by_day)
                 if manual and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
                         and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
                     self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little
@@ -639,7 +645,11 @@ class Pilot:
                 aiming = want["temp"] is not None and want["temp"] >= plan.comfort_temp(cfg_full, hours_today, now) - 0.6
                 self.learning.see_arrival(a_id, now, nxt, goal, temp, in_comfort, aiming,
                                           not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now))
-                self.timelines[a_id] = plan.timeline(r, r["cfg"], now, by_day, temp, rate)
+                self.timelines[a_id] = plan.forecast(
+                    r, r["cfg"], now, by_day, temp, rate, extra,
+                    price_at=(lambda t, _r=r: self.room_level(_r, *self._levels(t))) if supply.is_electric(r) else None,
+                    sun_at=(lambda t, gap, _a=a_id: self.model.sun_gain(_a, t, gap, self.sun_hours)) if (on["sun"] and self.sun_hours) else None,
+                    outdoor_at=self.outdoor_at, loss=self.model.loss(a_id), manual=manual)
                 # Floor heating with a slow valve (a W600 keeps ~18 % open while the room is already over): when the room is
                 # more than half a degree over, the valve is turned off (or, without an off, asked 2° less) - and back once
                 # the room is down at its target.
@@ -718,6 +728,31 @@ class Pilot:
             self.model.see_day(heat_n, cold_n)
         if now.minute % 10 == 0:
             self.learning.save()
+
+    def _levels(self, t: datetime) -> tuple[str | None, str | None]:
+        """The price levels for an hour ahead (worked out once an hour per round, not for every room's every quarter)."""
+        cache = self.__dict__.setdefault("_lv_cache", {})
+        key = sunfeed.hour_key(t)
+        if key not in cache:
+            cache[key] = getattr(self, "levels_at", lambda _t: (None, None))(t)
+        return cache[key]
+
+    def outdoor_at(self, t: datetime) -> float | None:
+        """The forecast's temperature for that hour (the nearest one within two hours), else the one now."""
+        best = min(self.forecast, key=lambda f: abs((f[0] - t).total_seconds()), default=None)
+        if best is not None and abs((best[0] - t).total_seconds()) <= 7200:
+            return best[1]
+        return self.outdoor()
+
+    def cop_at(self, t: datetime) -> float:
+        return supply.cop(self.outdoor_at(t), (getattr(self, "forecast_hum", None) or {}).get(sunfeed.hour_key(t)))
+
+    @staticmethod
+    def room_level(r: dict[str, Any], level: str | None, level_hp: str | None) -> str | None:
+        """The price level a room follows: a heat pump's (price ÷ efficiency), direct electric heating's, or none."""
+        if not supply.is_electric(r):
+            return None
+        return level_hp if supply.is_heat_pump(r) else level
 
     def _rising(self, a_id: str, now: datetime, temp: float | None) -> bool:
         """The room is getting warmer by 0.3° an hour or more (over the last 30-40 minutes)."""
@@ -932,6 +967,8 @@ class Pilot:
             fc = ((res or {}).get("response") or {}).get(w, {}).get("forecast") or []
             self.forecast = [(datetime.fromisoformat(f["datetime"]), float(f["temperature"]), f.get("condition") or "")
                              for f in fc if f.get("temperature") is not None]
+            self.forecast_hum = {sunfeed.hour_key(datetime.fromisoformat(f["datetime"])): float(f["humidity"])
+                                 for f in fc if isinstance(f.get("humidity"), (int, float))}
             clouds = {}
             for f in fc:
                 try:

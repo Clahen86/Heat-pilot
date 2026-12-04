@@ -12,7 +12,7 @@ Always within the frost guard and the room's own limits.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 # Starting points by kind of room - changed by the user, later learned.
 COMFORT = {"living": 21.0, "kitchen": 20.0, "bedroom": 19.0, "kids": 20.0, "bathroom": 22.0, "office": 20.5, "other": 20.0}
@@ -213,6 +213,38 @@ def timeline(room: dict[str, Any], cfg: dict[str, Any], now: datetime, hours_by_
             for j in range(max(0, i - lead_q), i):
                 if out[j]["why"] != "comfort":
                     out[j] = {**out[j], "temp": c["comfort"], "why": "preheat"}
+    return out
+
+
+def forecast(room: dict[str, Any], cfg: dict[str, Any], now: datetime, by_day: dict[int, list[int] | None],
+             temp: float | None, rate: float | None, extra: dict[str, Any] | None = None,
+             price_at: Callable[[datetime], str | None] | None = None, sun_at: Callable[[datetime, float], float] | None = None,
+             outdoor_at: Callable[[datetime], float | None] | None = None, loss: float | None = None,
+             manual: dict[str, Any] | None = None, steps: int = 96) -> list[dict[str, Any]]:
+    """The next 24 hours in quarters, worked out by the very same rules as the minute now (target) - so the plan shown
+    is the plan sent. The room's temperature is run on with it: it warms at the learned minutes per degree towards
+    what is asked, and cools by its learned heat loss when less is asked - so tomorrow morning's start is worked out
+    from how cool the room will be by then, not from how warm it is now."""
+    x0 = {k: v for k, v in (extra or {}).items() if k in ("lead_extra", "arm", "cold_snap", "buffer")}
+    t0 = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
+    T, out = temp, []
+    k = loss if loss else 0.05
+    for i in range(steps):
+        t = t0 + timedelta(minutes=15 * i)
+        nxt = next_comfort({**defaults(room), **(cfg or {})}, by_day.get(t.weekday()), t, by_day=by_day)
+        gap = (nxt - t).total_seconds() / 3600 if nxt else 0.0
+        x = {**x0, "sun_ahead": sun_at(t, gap) if (sun_at and gap) else 0.0}
+        held = manual if manual and manual.get("until") and t < manual["until"] else None
+        w = target(room, cfg, {}, t, False, held, by_day.get(t.weekday()), T, rate,
+                   price=price_at(t) if price_at else None, extra=x, by_day=by_day)
+        out.append({"t": t.isoformat(), "temp": w["temp"], "why": "comfort" if w["why"] == "comfort_evening" else w["why"],
+                    "room": None if T is None else round(T, 1)})
+        if T is not None and w["temp"] is not None:  # the room a quarter on
+            if w["temp"] > T:
+                T = min(w["temp"], T + 15.0 / (rate or 12.0))
+            else:
+                o = outdoor_at(t) if outdoor_at else None
+                T = max(w["temp"], T - k * (T - (o if o is not None else 5.0)) * 0.25)
     return out
 
 

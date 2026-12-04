@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import re
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import pricefeed
@@ -159,18 +159,41 @@ def find_price(entities: list[dict[str, Any]], states: dict[str, Any], tz: ZoneI
     return None
 
 
-def price_level(prices: dict[datetime, float], now: datetime) -> str | None:
-    """The hour now against the coming day's prices: "cheap" (cheapest quarter), "dear" (dearest quarter) or "mid"."""
-    ahead = sorted(v for k, v in prices.items() if now.replace(minute=0, second=0, microsecond=0) <= k < now + timedelta(hours=24))
-    past = [k for k in prices if k <= now]
+def cop(outdoor: float | None, humidity: float | None = None) -> float:
+    """About how many kWh of heat an air-source heat pump gives per kWh of power at this outdoor temperature: about
+    half the ideal (Carnot) for heat delivered at ~35 °C, between 1.5 and 5.5 - and some 15 % less in the raw, humid
+    weather around freezing, when the outdoor unit has to defrost (field studies: up to 17 %)."""
+    if outdoor is None:
+        return 3.0
+    c = max(1.5, min(5.5, 0.5 * (273.15 + 35.0) / max(5.0, 35.0 - outdoor)))
+    if humidity is not None and humidity >= 80 and -3.0 <= outdoor <= 6.0:
+        c *= 0.85
+    return round(c, 2)
+
+
+def price_level(prices: dict[datetime, float], now: datetime, cop_at: Callable[[datetime], float] | None = None,
+                min_spread: float = 0.10) -> str | None:
+    """The hour now against the coming day: "cheap" (cheapest quarter), "dear" (dearest quarter) or "mid".
+
+    cop_at: for a heat pump, what an hour really costs is its price divided by how well the pump works then - a cheap
+    hour at -8° can cost more heat than a dearer one at +5°. min_spread: when the cheapest and dearest quarter are
+    closer than this (a share of the average), moving heat isn't worth the extra it leaks out while stored."""
+    cost = {k: v / (cop_at(k) if cop_at else 1.0) for k, v in prices.items()}
+    ahead = sorted(v for k, v in cost.items() if now.replace(minute=0, second=0, microsecond=0) <= k < now + timedelta(hours=24))
+    past = [k for k in cost if k <= now]
     if len(ahead) < 8 or not past:
         return None
-    cur = prices[max(past)]
+    cur = cost[max(past)]
     lo, hi = ahead[len(ahead) // 4], ahead[(3 * len(ahead)) // 4]
     mean = sum(ahead) / len(ahead)
-    if hi - lo < max(0.01, 0.05 * abs(mean)):
-        return "mid"  # a flat tariff (or nearly): no hour is cheaper to heat in than another
+    if hi - lo < max(0.01, min_spread * abs(mean)):
+        return "mid"  # a flat tariff (or nearly): no hour is worth storing heat for
     return "cheap" if cur <= lo else "dear" if cur >= hi else "mid"
+
+
+def is_heat_pump(room: dict[str, Any]) -> bool:
+    return room.get("heating") == "heatpump" or (room.get("heating") != "electric" and any(
+        t.get("platform") in HEAT_PUMP_PLATFORMS for t in room.get("thermostats") or []))
 
 
 def is_electric(room: dict[str, Any]) -> bool:
