@@ -24,10 +24,16 @@ def run(now_rooms, minutes):
 
 
 def test_starved_radiator():
-    cold = {"temp": 18.5, "want": {"temp": 21.0}, "valve": 100.0, "slope": 0.05, "heating": True}
-    warm = {"temp": 21.0, "want": {"temp": 21.0}, "valve": 30.0, "slope": 0.0}
-    assert "starved" in run({"a": cold, "b": warm}, 121)
-    assert "starved" not in run({"a": cold, "b": {**warm, "temp": 19.0}}, 121)  # nothing is warm: the source, not this radiator
+    cold = {"temp": 18.5, "want": {"temp": 21.0}, "valve": 100.0, "slope": 0.05, "heating": True, "mode": "control"}
+    warming = {"temp": 20.0, "want": {"temp": 21.0}, "valve": 60.0, "slope": 0.6, "heating": True, "mode": "control"}
+    assert "starved" in run({"a": cold, "b": warming}, 121)
+    assert "starved" not in run({"a": cold, "b": {**warming, "slope": 0.0}}, 121)  # nothing warms anywhere: the source, not this radiator
+
+
+def test_shadow_room_judged_against_its_own_setpoint():
+    # in shadow Heat Pilot would want 19°, but the valve is set to 23° by what runs it today: open at 21° is right
+    n = {"temp": 21.0, "want": {"temp": 19.0}, "valve": 60.0, "slope": 0.2, "mode": "shadow", "devices": [{"setpoint": 23.0}]}
+    assert "open_warm" not in run({"a": n}, 121)
 
 
 def test_valve_open_in_a_warm_room():

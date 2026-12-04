@@ -19,9 +19,12 @@ from datetime import datetime
 import re
 from typing import Any
 
-CURVE = re.compile(r"heat(ing)?[_ ]?curve|curve[_ ]?(offset|shift|slope)|parallel[_ ]?shift|varmekurve|heizkurve|"
-                   r"värmekurva|vaermekurva|courbe[_ ]?de[_ ]?chauffe|stooklijn|kurve(n)?[_ ]?(justering|forskydning)|"
-                   r"heating[_ ]?offset|offset[_ ]?heating|forskydning|niveau[_ ]?verschiebung|verschiebung", re.I)
+CURVE = re.compile(r"heat(ing)?[_ ]?curve|curve[_ ]?(offset|shift|slope|parallel)|parallel[_ ]?shift|varmekurve|heizkurve|"
+                   r"värmekurva|vaermekurva|courbe[_ ]?de[_ ]?chauffe|stooklijn|kurve(n)?[_ ]?(justering|forskydning|parallel)", re.I)
+# A thermostat's own correction of its reading ("local temperature offset", "temperaturforskydning", "calibration")
+# is never the heat source's curve - tuning it would make a valve misread its room.
+NOT_CURVE = re.compile(r"local|lokal|calibrat|kalibr|temperature[_ ]?(offset|delta|correction)|temperatur[_ ]?(forskydning|"
+                       r"korrektion|offset)|termostat|thermostat|trv|valve|ventil", re.I)
 SOURCE_PLATFORMS = ("nibe_heatpump", "myuplink", "vicare", "mypyllant", "ebusd", "daikin_onecta", "aquarea", "panasonic_cc",
                     "melcloud", "thermia", "stiebel_eltron", "ochsner", "idm_heatpump", "bosch", "remeha", "opentherm_gw",
                     "atag", "intouch", "nefit", "luxtronik", "heishamon", "mqtt", "esphome", "modbus", "tuya")
@@ -40,7 +43,7 @@ def find(entities: list[dict[str, Any]], states: dict[str, Any]) -> dict[str, An
             continue
         a = states[eid].get("attributes") or {}
         text = f"{eid} {a.get('friendly_name', '')} {e.get('original_name') or ''}"
-        if CURVE.search(text) and (eid.startswith("input_number.") or e.get("platform") in SOURCE_PLATFORMS):
+        if CURVE.search(text) and not NOT_CURVE.search(text) and (eid.startswith("input_number.") or e.get("platform") in SOURCE_PLATFORMS):
             return {"entity": eid, "name": a.get("friendly_name") or eid}
     return None
 
@@ -59,7 +62,7 @@ class Plant:
     def see(self, now: datetime, rooms: dict[str, dict[str, Any]], outdoor: float | None) -> None:
         """Once a minute: the rooms that wanted comfort - cold with the valve wide open, and how far the valves were open."""
         day = now.date().isoformat()
-        d = self.s.setdefault("days", {}).setdefault(day, {"cold": 0, "valves": [], "warm_n": 0, "out": [0.0, 0]})
+        d = self.s.setdefault("days", {}).setdefault(day, {"cold": 0, "cool": 0, "valves": [], "warm_n": 0, "out": [0.0, 0]})
         if outdoor is not None:
             d["out"][0] += outdoor
             d["out"][1] += 1
@@ -70,6 +73,8 @@ class Plant:
             v = n.get("valve")
             if temp < w["temp"] - 0.5 and ((v is not None and v >= WIDE) or (v is None and n.get("heating"))):
                 d["cold"] += 1
+            elif temp < w["temp"] - 0.3:
+                d["cool"] = d.get("cool", 0) + 1  # short of its target (valve not wide): no sign the water is too warm
             else:
                 d["warm_n"] += 1
             if v is not None and now.minute % 5 == 0:
@@ -87,7 +92,7 @@ class Plant:
         if d["cold"] >= COLD_MIN:
             return {"dir": 1, "why": "cold"}
         vals = sorted(d["valves"])
-        if d["warm_n"] >= 120 and len(vals) >= 50 and vals[int(len(vals) * 0.95) - 1] < EASY:
+        if d["warm_n"] >= 120 and d.get("cool", 0) < COLD_MIN and len(vals) >= 50 and vals[int(len(vals) * 0.95) - 1] < EASY:
             return {"dir": -1, "why": "easy"}
         if d["warm_n"] >= 120 and not vals and d["cold"] == 0:
             return {"dir": 0, "why": "no_valves"}  # no valve tells how far it opens: never lowered on a guess
@@ -117,19 +122,32 @@ class Plant:
                 to = max(lo, to)
             if hi is not None:
                 to = min(hi, to)
-            self.s["last"] = {"day": yday, "dir": j["dir"], "why": j["why"], "from": cur, "to": round(to, 2)}
+            self.s["last"] = {"day": yday, "dir": j["dir"], "why": j["why"], "from": cur, "to": round(to, 2), "entity": e}
         last = self.s.get("last") or {}
+        if last.get("entity") not in (None, e):
+            last = self.s["last"] = {}  # judged for another curve: nothing of it applies here
         out = {"entity": e, "name": cfg.get("name") or a.get("friendly_name") or e, "value": cur, "mode": mode,
                "last": last or None, "base": self.s.get("base"), "calls": []}
-        if mode == "control" and last.get("to") is not None and last.get("from") == cur and last["to"] != cur and not last.get("sent"):
-            last["sent"] = True
-            dom = e.split(".")[0]
-            out["calls"] = [{"domain": dom, "service": "set_value", "data": {"entity_id": e, "value": last["to"]}}]
+        # Sent while it still applies: the same curve, judged last night, still at the value it was judged from (so it
+        # goes again next minute if it didn't take, and never once it has), and within the limits as they are now.
+        fresh = last.get("day") == yday and now.hour >= JUDGE_HOUR
+        if mode == "control" and fresh and last.get("to") is not None and last.get("from") == cur and last["to"] != cur:
+            to = max(base - MAX_STEPS * step, min(base + MAX_STEPS * step, last["to"]))
+            to = max(lo, to) if lo is not None else to
+            to = min(hi, to) if hi is not None else to
+            if to != cur:
+                out["calls"] = [{"domain": e.split(".")[0], "service": "set_value", "data": {"entity_id": e, "value": to}}]
+        return out
+
+    def letting_go(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        """Taking back control: what to set back (the curve and where it was) - kept apart before anything is forgotten."""
+        out = {**cfg, "base": self.s.pop("base", None)}
+        self.s.pop("last", None)
         return out
 
     def handback(self, cfg: dict[str, Any], states: dict[str, Any]) -> list[dict[str, Any]]:
         """Back to shadow: the curve as it was when Heat Pilot took over."""
-        base, e = self.s.pop("base", None), cfg.get("entity")
+        base, e = cfg.get("base", self.s.get("base")), cfg.get("entity")
         if base is None or not e or _num((states.get(e) or {}).get("state")) == base:
             return []
         return [{"domain": e.split(".")[0], "service": "set_value", "data": {"entity_id": e, "value": base}}]

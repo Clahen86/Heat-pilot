@@ -51,6 +51,18 @@ def temp_now(cfg: dict[str, Any], states: dict[str, Any], fahrenheit: bool = Fal
     return None
 
 
+def _fresh(cfg: dict[str, Any], states: dict[str, Any], now: datetime) -> bool:
+    """The tank's reading was reported lately (a sensor that went quiet keeps its last value in Home Assistant)."""
+    s = states.get(cfg.get("temp") or cfg.get("entity") or "") or {}
+    t = s.get("last_reported") or s.get("last_updated")
+    if not t:
+        return True  # nothing to tell by (older Home Assistant, tests)
+    try:
+        return (now - datetime.fromisoformat(str(t))).total_seconds() <= 3600
+    except (TypeError, ValueError):
+        return True
+
+
 def _ready_soon(cfg: dict[str, Any], now: datetime, hours: float = 2.0) -> bool:
     for t in cfg.get("ready") or []:
         try:
@@ -75,7 +87,7 @@ def decide(cfg: dict[str, Any], state: dict[str, Any], states: dict[str, Any], l
     c = {**DEFAULT, **{k: v for k, v in cfg.items() if v not in (None, "")}}
     t = temp_now(cfg, states, fahrenheit)
     state.setdefault("since", now.isoformat())
-    if t is not None and t >= float(c["legionella"]) - 1:
+    if t is not None and t >= float(c["legionella"]) - 1 and _fresh(cfg, states, now):
         state.setdefault("hot_from", now.isoformat())
         if now - datetime.fromisoformat(state["hot_from"]) >= timedelta(minutes=LEGIONELLA_HOLD_MIN):
             state["hot"] = now.isoformat()

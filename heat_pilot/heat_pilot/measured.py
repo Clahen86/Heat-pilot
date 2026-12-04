@@ -66,7 +66,11 @@ def savings(energy: dict[date, float], outdoor: dict[date, float], since: date, 
     xs = [x for x, _ in after]
     var_days = sd ** 2 * len(xs)                                                  # each day's own scatter
     var_line = sd ** 2 * (len(xs) ** 2 / n + (sum(xs) - len(xs) * mx) ** 2 / sxx)  # the line drawn from few days
-    pm = 100 * 1.96 * (var_days + var_line) ** 0.5 / expected
+    df = max(1, n - 2)  # few days before: the scatter itself is only roughly known - a wider margin (Student's t)
+    t95 = {1: 12.7, 2: 4.3, 3: 3.18, 4: 2.78, 5: 2.57, 6: 2.45, 7: 2.36, 8: 2.31, 9: 2.26, 10: 2.23, 12: 2.18, 15: 2.13,
+           20: 2.09, 30: 2.04}
+    mult = next((v for k, v in sorted(t95.items()) if df <= k), 1.96)
+    pm = 100 * mult * (var_days + var_line) ** 0.5 / expected
     return {"pct": round(pct, 1), "pm": round(pm, 1), "sure": abs(pct) > pm, "before": len(before), "after": len(after),
             "since": since.isoformat()}
 

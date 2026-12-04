@@ -11,7 +11,7 @@ Always within the frost guard and the room's own limits.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 # Starting points by kind of room - changed by the user, later learned.
@@ -80,12 +80,22 @@ def next_comfort(c: dict[str, Any], hours: list[int] | None, now: datetime, with
                  by_day: dict[int, list[int] | None] | None = None) -> datetime | None:
     """The next quarter (after the one now) that is a comfort time - each day's own learned hours when by_day is given
     (past midnight it is tomorrow's hours that count, not today's)."""
-    t = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
+    u = _quarter_utc(now)
     for _ in range(within_h * 4):
-        t += timedelta(minutes=15)
+        u += timedelta(minutes=15)  # counted on real time: the autumn night's repeated hour is neither skipped nor gone back to
+        t = u.astimezone(now.tzinfo) if now.tzinfo else u
         if comfort_at(c, by_day.get(t.weekday(), hours) if by_day is not None else hours, t):
             return t
     return None
+
+
+def _quarter_utc(now: datetime) -> datetime:
+    """The quarter hour now starts in, as a moment (UTC) - wall-clock steps go wrong where the clock jumps."""
+    if now.tzinfo is None:
+        return now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
+    u = now.astimezone(timezone.utc)
+    local_q = now.minute // 15 * 15
+    return u.replace(second=0, microsecond=0) - timedelta(minutes=now.minute - local_q)
 
 
 def comfort_temp(c: dict[str, Any], hours: list[int] | None, t: datetime) -> float:
@@ -226,11 +236,12 @@ def forecast(room: dict[str, Any], cfg: dict[str, Any], now: datetime, by_day: d
     what is asked, and cools by its learned heat loss when less is asked - so tomorrow morning's start is worked out
     from how cool the room will be by then, not from how warm it is now."""
     x0 = {k: v for k, v in (extra or {}).items() if k in ("lead_extra", "arm", "cold_snap", "buffer")}
-    t0 = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
+    u0 = _quarter_utc(now)
     T, out = temp, []
     k = loss if loss else 0.05
     for i in range(steps):
-        t = t0 + timedelta(minutes=15 * i)
+        u = u0 + timedelta(minutes=15 * i)
+        t = u.astimezone(now.tzinfo) if now.tzinfo else u
         nxt = next_comfort({**defaults(room), **(cfg or {})}, by_day.get(t.weekday()), t, by_day=by_day)
         gap = (nxt - t).total_seconds() / 3600 if nxt else 0.0
         x = {**x0, "sun_ahead": sun_at(t, gap) if (sun_at and gap) else 0.0}

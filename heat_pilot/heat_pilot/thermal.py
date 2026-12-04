@@ -81,7 +81,7 @@ class RoomModels:
             return  # a jump no radiator makes: a door, a sensor moved, a window
         r = self._room(room, a0, per_deg)
         x = [x_out - (T0 + temp) / 2, u, s]
-        self._score(r, T0, temp, x)
+        self._score(r, T0, temp, x)  # scored with what it knew before each hour began (no peeking at the hour itself)
         self._rls(r, x, y)
         day = now.date().isoformat()
         if day not in r.setdefault("days", []):
@@ -109,16 +109,19 @@ class RoomModels:
         """The forecast an hour ahead, made before the hour was seen: four quarters run on with what really happened
         outside and with the heating - against the room's real temperature."""
         h = r["hist"]
-        h.append([T0, x[0] + (T0 + T1) / 2, x[1], x[2]])  # start temperature, outside, heating, sun
+        h.append([T0, x[0] + (T0 + T1) / 2, x[1], x[2], list(r["th"])])  # start, outside, heating, sun - and the model then
         del h[:-4]
         if len(h) < 4:
             return
-        a, b, c = r["th"]
+        a, b, c = h[0][4] if len(h[0]) > 4 else r["th"]
         T = h[0][0]
-        for _T, out, u, s in h:
-            T += (a * (out - T) + b * u + c * s) * STEP_H
+        for q in h:
+            T += (a * (q[1] - T) + b * q[2] + c * q[3]) * STEP_H
         err = abs(T - T1)
-        r["err"] = round(err if r["err"] is None else 0.95 * r["err"] + 0.05 * err, 3)
+        if sum(q[2] for q in h) < 0.5:
+            r["err_off"] = round(err if r.get("err_off") is None else 0.95 * r["err_off"] + 0.05 * err, 3)
+            return  # an hour without heating says nothing about what the heating gives: trust is earned on heating hours
+        r["err"] = round(err if r["err"] is None else 0.9 * r["err"] + 0.1 * err, 3)
         r["n_err"] += 1
 
     def _see_coast(self, room: str, now: datetime, temp: float | None, heating: bool) -> None:
@@ -147,7 +150,7 @@ class RoomModels:
 
     def trusted(self, room: str) -> bool:
         r = self.s.get(room)
-        if not r or r["n_on"] < TRUST_N or r["n_off"] < TRUST_N or r["err"] is None or r["n_err"] < 48 \
+        if not r or r["n_on"] < TRUST_N or r["n_off"] < TRUST_N or r["err"] is None or r["n_err"] < 24 \
                 or len(r.get("days") or []) < TRUST_DAYS:
             return False
         a, b, _c = r["th"]

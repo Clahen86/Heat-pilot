@@ -338,8 +338,10 @@ class Pilot:
                 todo += hw["calls"]
                 self.hw_last_call = now
         if self.plant_now and self.plant_now.get("calls"):
-            todo += self.plant_now["calls"]
-            self.plant_now["calls"] = []
+            last = getattr(self, "plant_last_call", None)
+            if not (last and (now - last).total_seconds() < 300):  # the curve isn't written more than every five minutes
+                todo += self.plant_now["calls"]
+                self.plant_last_call = now
         if getattr(self, "plant_handback", None):
             todo += self.plant.handback(self.plant_handback, self.ha.states)
             self.plant_handback = None
@@ -378,9 +380,9 @@ class Pilot:
             return []
         s = self.ha.states.get(sensor) or {}
         value = None
-        if not self.sensor_gone(r, now):
+        if not self.sensor_gone(r, now):  # (an unbelievable reading counts as gone)
             try:
-                value = float(s.get("state"))
+                value = float(s.get("state"))  # as the sensor gives it: the valve's number takes the sensor's own unit
             except (TypeError, ValueError):
                 value = None
         lost = self.sensor_lost(r, now)
@@ -435,6 +437,8 @@ class Pilot:
             seen = datetime.fromisoformat(s.get("last_updated") or s.get("last_changed"))
         except (TypeError, ValueError):
             return True
+        if not _sane(self.sensor_c(sensor)):
+            return True  # -40 or 85: a sensor's error value, never sent to a valve
         return (now - seen).total_seconds() > ROOM_SENSOR_FRESH_H * 3600
 
     def sensor_lost(self, r: dict[str, Any], now: datetime) -> bool:
@@ -555,7 +559,7 @@ class Pilot:
             vs = self.settings.get("ventilation") or {}
             hold = vs.get("hold")
             if hold and datetime.fromisoformat(hold["until"]) > now:
-                want_v = {**want_v, "level": hold["level"], "why": hold["why"], "until": hold["until"]}
+                want_v = {**want_v, "level": hold["level"], "why": hold["why"], "until": hold["until"], "cooling": False}
             elif hold:
                 vs["hold"] = None
             # someone turned the unit by hand (not what Heat Pilot sent): leave it for two hours
@@ -657,7 +661,8 @@ class Pilot:
                 self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
                 self.learning.see_result(a_id, now, temp, want["temp"], r["cfg"]["comfort"], want["why"])
                 in_comfort = plan.comfort_at(cfg_full, hours_today, now)
-                aiming = want["temp"] is not None and want["temp"] >= plan.comfort_temp(cfg_full, hours_today, now) - 0.6
+                flex = float(cfg_full.get("price_flex", plan.PRICE_FLEX)) if want.get("why") == "dear" else 0.0
+                aiming = want["temp"] is not None and want["temp"] >= plan.comfort_temp(cfg_full, hours_today, now) - 0.6 - flex
                 self.learning.see_arrival(a_id, now, nxt, goal, temp, in_comfort, aiming,
                                           not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now))
                 self.timelines[a_id] = plan.forecast(
@@ -670,8 +675,8 @@ class Pilot:
                 # the room is down at its target.
                 # The room sensor is lost and the valve isn't in the room (floor heating): a safe setback until it's back -
                 # the valve's own reading is from somewhere else, so neither comfort nor an old number is trusted.
-                if supply.is_heat_pump(r):
-                    want = self._min_run(a_id, want, now)
+                if supply.is_heat_pump(r) and controlled:
+                    want = self._min_run(r, want, now)
                 if r.get("heating") == "floor" and want["temp"] is not None and self.sensor_lost(r, now):
                     safe = float(r["cfg"].get("setback") or plan.defaults(r).get("setback") or 18.0)
                     want = {**want, "temp": min(want["temp"], safe), "why": "safe"}
@@ -730,7 +735,8 @@ class Pilot:
                 out[r["area_id"]] = {**(self.now.get(r["area_id"]) or {}), "calls": [], "error": True}  # nothing sent on a guess
         self.now = out
         self.away = away
-        self._buffer_on = any((n.get("extra") or {}).get("buffer") for n in out.values())
+        # floors really taking extra heat this minute (in control, asked for it) - for judging whether it helps
+        self._buffer_on = any((n.get("want") or {}).get("why") == "buffer" and n.get("mode") == "control" for n in out.values())
         self.plant.see(now, out, outdoor_now)
         pcfg = self.plant_cfg()
         self.plant_now = self.plant.decide(pcfg, st, now) if pcfg.get("entity") else None
@@ -753,7 +759,7 @@ class Pilot:
     def _levels(self, t: datetime) -> tuple[str | None, str | None]:
         """The price levels for an hour ahead (worked out once an hour per round, not for every room's every quarter)."""
         cache = self.__dict__.setdefault("_lv_cache", {})
-        key = sunfeed.hour_key(t)
+        key = int(t.timestamp() // 900)  # per quarter: quarter-hour prices are not flattened to the hour
         if key not in cache:
             cache[key] = getattr(self, "levels_at", lambda _t: (None, None))(t)
         return cache[key]
@@ -775,14 +781,25 @@ class Pilot:
             return None
         return level_hp if supply.is_heat_pump(r) else level
 
-    def _min_run(self, a_id: str, want: dict[str, Any], now: datetime) -> dict[str, Any]:
+    def _min_run(self, r: dict[str, Any], want: dict[str, Any], now: datetime) -> dict[str, Any]:
         """A heat pump isn't switched on and off again within 10 minutes (each start wears the compressor and costs
-        efficiency; runs under ~6 minutes are clearly worse) - except off for an open window."""
-        hp = self.__dict__.setdefault("_hp_on", {})
-        on, prev = want["temp"] is not None, hp.get(a_id)
-        if prev and prev[0] != on and want.get("why") != "window" and (now - prev[1]).total_seconds() < MIN_RUN_MIN * 60:
-            return {**prev[2], "min_run": True}
-        hp[a_id] = (on, now if not prev or prev[0] != on else prev[1], want)
+        efficiency; runs under ~6 minutes are clearly worse) - except off for an open window. Judged on what the unit
+        really did (its own on/off and when that changed), not on what was asked."""
+        on = want["temp"] is not None
+        for th in r.get("thermostats") or []:
+            s = self.ha.states.get(th["entity_id"]) or {}
+            if s.get("state") in (None, "unavailable", "unknown"):
+                continue
+            dev_on = s.get("state") != "off"
+            try:
+                since = (now - datetime.fromisoformat(s.get("last_changed"))).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if dev_on != on and since < MIN_RUN_MIN * 60 and want.get("why") != "window":
+                if dev_on:  # on only a few minutes: kept on at what it has
+                    cur = self.c((s.get("attributes") or {}).get("temperature"))
+                    return {**want, "temp": cur if cur is not None else 20.0, "min_run": True}
+                return {**want, "temp": None, "min_run": True}  # off only a few minutes: stays off a little
         return want
 
     def _slope(self, a_id: str) -> float | None:
@@ -968,15 +985,16 @@ class Pilot:
         p = self.settings.setdefault("plant", {})
         if values.get("mode") in ("shadow", "control"):
             if p.get("mode") == "control" and values["mode"] == "shadow":
-                self.plant_handback = self.plant_cfg()  # the curve back where it was
+                self.plant_handback = self.plant.letting_go(self.plant_cfg())  # the curve back where it was
             p["mode"] = values["mode"]
         if "entity" in values:
             e = str(values["entity"] or "")
             if e == "" or e.split(".")[0] in ("number", "input_number"):
                 if p.get("mode") == "control":
-                    self.plant_handback = self.plant_cfg()
+                    self.plant_handback = self.plant.letting_go(self.plant_cfg())
+                else:
+                    self.plant.letting_go({})
                 p.update({"entity": e, "mode": "shadow"})
-                self.plant.s.pop("base", None)
         self.save()
 
     def set_ventilation(self, values: dict[str, Any]) -> None:

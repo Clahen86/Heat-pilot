@@ -56,7 +56,7 @@ class Sender:
         failed: set[str] = set()
         for c in calls:
             e = c["data"].get("entity_id")
-            if e in failed:
+            if e in failed and not (c["service"] == "set_hvac_mode" and c["data"].get("hvac_mode") == "off"):
                 # an earlier step for this device failed (its mode or preset): the rest would land on a device in the
                 # wrong state - it all goes again next round
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": False, "skipped": True})
@@ -68,7 +68,8 @@ class Sender:
                     wrote(e, c["data"]["temperature"], now)
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": True})
             except Exception as err:  # noqa: BLE001
-                failed.add(e)
+                if c["service"] in ("set_hvac_mode", "set_preset_mode"):
+                    failed.add(e)  # a mode or preset that didn't take: what follows would land wrong (turning off always goes)
                 _LOGGER.warning("Could not send %s.%s to %s: %s", c["domain"], c["service"], e, err)
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": False})
         del self.log[60:]

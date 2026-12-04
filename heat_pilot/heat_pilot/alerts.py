@@ -86,8 +86,8 @@ class Alerts:
     def check(self, rooms: list[dict[str, Any]], now_rooms: dict[str, dict[str, Any]], states: dict[str, Any], now: datetime,
               outdoor: float | None, cooling: dict[str, Any] | None) -> list[dict[str, Any]]:
         out = []
-        warm_rooms = sum(1 for n in now_rooms.values() if n.get("temp") is not None and (n.get("want") or {}).get("temp") is not None
-                         and n["temp"] >= n["want"]["temp"] - 0.3)
+        # hot water is reaching other rooms: they are warming with their heating on (not merely above a setback)
+        warm_rooms = sum(1 for n in now_rooms.values() if n.get("heating") and (n.get("slope") or 0) >= 0.3)
         for r in rooms:
             a, name = r["area_id"], r["name"]
             n = now_rooms.get(a) or {}
@@ -143,18 +143,22 @@ class Alerts:
             below = temp is not None and want is not None and temp < want - 1
             valve = n.get("valve")
             low = valve is not None and valve < VALVE_LOW and bool(n.get("valve_asked"))  # asked to heat, and doesn't
+            # In shadow the valve follows what runs it today, not Heat Pilot's plan: judged against its own setpoint.
+            sps = [d.get("setpoint") for d in n.get("devices") or [] if d.get("setpoint") is not None]
+            goal = want if n.get("mode") == "control" or not sps else max(sps)
+            below = temp is not None and goal is not None and temp < goal - 1
             wide = valve is not None and valve >= 90
             flat = n.get("slope") is not None and n["slope"] < 0.2
             starved = self._hold(f"starved:{a}", below and wide and flat and warm_rooms >= 1, now, 120)
-            if self._hold(f"open_warm:{a}", valve is not None and valve >= 30 and temp is not None and want is not None
-                          and temp > want + 1 and not (n.get("slope") or 0) < -0.3, now, 120):
-                out.append({"kind": "open_warm", "room": name, "key": f"open_warm:{a}", "temp": round(temp, 1), "want": want,
+            if self._hold(f"open_warm:{a}", valve is not None and valve >= 30 and temp is not None and goal is not None
+                          and temp > goal + 1 and not (n.get("slope") or 0) < -0.3, now, 120):
+                out.append({"kind": "open_warm", "room": name, "key": f"open_warm:{a}", "temp": round(temp, 1), "want": goal,
                             "valve": round(valve)})
             if self._hold(f"valve:{a}", below and low, now, 180):
                 out.append({"kind": "valve_low", "room": name, "key": f"valve:{a}", "temp": temp, "want": want,
                             "valve": round(valve)})
             elif starved:
-                out.append({"kind": "starved", "room": name, "key": f"starved:{a}", "temp": temp, "want": want})
+                out.append({"kind": "starved", "room": name, "key": f"starved:{a}", "temp": temp, "want": goal})
             elif self._hold(f"warm:{a}", heating and below and not low, now, 180):
                 out.append({"kind": "not_warming", "room": name, "key": f"warm:{a}", "temp": temp, "want": want})
             above = temp is not None and want is not None and temp > want + TOO_WARM and outdoor is not None and outdoor < 15

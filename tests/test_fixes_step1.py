@@ -88,3 +88,26 @@ def test_unbelievable_room_readings_are_not_used():
     p.ha = HA()
     room = {"area_id": "r", "temp_sensor": "sensor.t", "thermostats": [{"entity_id": e} for e in ("climate.a", "climate.b", "climate.c")]}
     assert p.room_temp(room) == 20.0  # not 85 (an error value), not the unavailable one, not junk
+
+
+def test_a_failed_setpoint_never_stops_turning_off():
+    sent = []
+
+    class HA:
+        async def call_service(self, dom, svc, data):
+            if svc == "set_temperature":
+                raise RuntimeError("rejected")
+            sent.append(svc)
+
+    calls = [{"domain": "climate", "service": "set_temperature", "data": {"entity_id": "climate.f", "temperature": 21}},
+             {"domain": "climate", "service": "set_hvac_mode", "data": {"entity_id": "climate.f", "hvac_mode": "off"}}]
+    asyncio.run(Sender().send(HA(), calls, datetime.now(timezone.utc), lambda *a: None))
+    assert sent == ["set_hvac_mode"]
+
+
+def test_next_comfort_in_the_repeated_autumn_hour():
+    c = plan.defaults(ROOM)
+    first = datetime(2026, 10, 25, 1, 37, tzinfo=timezone.utc).astimezone(CPH)  # 02:37, the second time round (CET)
+    nxt = plan.next_comfort(c, [3], first)
+    assert nxt.astimezone(timezone.utc) > first.astimezone(timezone.utc)
+    assert (nxt.astimezone(timezone.utc) - first.astimezone(timezone.utc)) < timedelta(hours=1)
