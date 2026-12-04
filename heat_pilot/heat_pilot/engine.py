@@ -529,7 +529,10 @@ class Pilot:
         conditions = {sunfeed.hour_key(w): c for w, _t, c in self.forecast}
         self.sun_hours = self.sunfeed.factors(st, self.energy_pv, self.clouds, conditions, now)
         sun_now = self.sun_hours.get(sunfeed.hour_key(now)) if self.sun_hours else None
-        arm = self.model.arm_today(now) if on["strategy"] else "normal"
+        # The ways of heating up are only tried on rooms Heat Pilot controls - in shadow nothing it tries changes
+        # anything, so nothing could be learned from it (and a shadow day must not count as a result).
+        controlled_any = any(self.mode(r["area_id"]) == "control" for r in rooms)
+        arm = self.model.arm_today(now) if on["strategy"] and controlled_any else "normal"
         self.arm = arm
         cold_snap = on["weather"] and outdoor_now is not None and any(
             t <= outdoor_now - 8 for when, t, _c in self.forecast if now <= when <= now + timedelta(hours=48))
@@ -646,9 +649,9 @@ class Pilot:
                         and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
                     self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little
                     self.watch.manual[a_id]["learned"] = True
-                if want["temp"] is not None and temp is not None:
+                if controlled and want["temp"] is not None and temp is not None:
                     cold_n += int(want["why"] in ("comfort", "comfort_evening", "occupied") and temp < want["temp"] - 0.5)
-                heat_n += int(heating_now)
+                heat_n += int(heating_now and controlled)
                 if r["presence"]:
                     self.learning.see_presence(a_id, now, moving)
                 self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
@@ -742,7 +745,7 @@ class Pilot:
             restart = bool(self.settings.get("watchdog_restart")) and plat in watchdog.RADIOS and self.watchdog.helps.get(plat, True)
             self.alerts.active.append({"kind": "not_obeying_restart" if restart else "not_obeying", "room": ", ".join(names),
                                        "key": f"obey:{plat}", "rooms": ", ".join(names), "radio": watchdog.RADIOS.get(plat, plat)})
-        if on["strategy"]:
+        if on["strategy"] and controlled_any:
             self.model.see_day(heat_n, cold_n)
         if now.minute % 10 == 0:
             self.learning.save()

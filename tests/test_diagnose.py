@@ -62,3 +62,21 @@ def test_cooling_on_the_water_that_ran_and_the_buffer_judged():
     c3.see(meter, {"s": {"state": "60"}, "r": {"state": "30"}, "v": {"state": "1"}}, T0)
     c3.see(meter, {"s": {"state": "60"}, "r": {"state": "50"}}, T0 + timedelta(minutes=1))
     assert c3.s[T0.date().isoformat()]["w"] == 0.0
+
+
+def test_saving_comes_with_how_sure_it_is():
+    from datetime import date
+
+    from heat_pilot.measured import savings
+
+    since, energy, outdoor = date(2026, 11, 1), {}, {}
+    for i in range(40):
+        d = since - timedelta(days=40 - i)
+        outdoor[d] = 2.0 + (i % 7)
+        energy[d] = 10 + 4 * (17 - outdoor[d]) + (3 if i % 3 == 0 else -1.5)  # scatter of a few kWh a day
+    for i in range(1, 21):
+        d = since + timedelta(days=i)
+        outdoor[d] = 2.0 + (i % 7)
+        energy[d] = (10 + 4 * (17 - outdoor[d])) * 0.85
+    r = savings(energy, outdoor, since, since + timedelta(days=25))
+    assert 10 < r["pct"] < 20 and 0 < r["pm"] < r["pct"] and r["sure"]

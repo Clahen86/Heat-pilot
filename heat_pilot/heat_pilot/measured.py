@@ -57,7 +57,18 @@ def savings(energy: dict[date, float], outdoor: dict[date, float], since: date, 
     pct = 100 * (1 - used / expected)
     if not -60 < pct < 60:
         return None  # a meter that was replaced, a long holiday … not a saving to show
-    return {"pct": round(pct, 1), "before": len(before), "after": len(after), "since": since.isoformat()}
+    # How sure: the days before scatter around their line (weekends, guests, wind) - and the line itself is only as
+    # good as the days it was drawn from. 95 % of the time the true saving lies within ± this.
+    n = len(before)
+    mx = sum(x for x, _ in before) / n
+    sxx = sum((x - mx) ** 2 for x, _ in before)
+    sd = (sum((y - (a + b * x)) ** 2 for x, y in before) / max(1, n - 2)) ** 0.5
+    xs = [x for x, _ in after]
+    var_days = sd ** 2 * len(xs)                                                  # each day's own scatter
+    var_line = sd ** 2 * (len(xs) ** 2 / n + (sum(xs) - len(xs) * mx) ** 2 / sxx)  # the line drawn from few days
+    pm = 100 * 1.96 * (var_days + var_line) ** 0.5 / expected
+    return {"pct": round(pct, 1), "pm": round(pm, 1), "sure": abs(pct) > pm, "before": len(before), "after": len(after),
+            "since": since.isoformat()}
 
 
 def _day(v: Any, tz) -> date | None:
