@@ -2,6 +2,18 @@
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.36.0 – 2026-12-04
+- Each room learns its own heat model: how fast it warms, cools and gets sun. The room page shows how well it forecasts and how often the room was warm on time. Once it forecasts well (after about 5 days) it decides when to start heating
+- Slow floors stop early by as much as they keep rising after the heat is off, so rooms no longer overshoot
+- One plan: the 24 hours shown are worked out by the same rules that control the room now, from how cool the room will be by then
+- Heat pumps follow the price divided by how well they work then. Cold and defrost hours cost more, and no heat is shifted on a flat tariff
+- Heat pumps stay on or off at least 10 minutes
+- Heating curve: when Home Assistant can set the heat pump's or boiler's curve, it is tuned one step a night to the coolest water that keeps the rooms warm. It starts in shadow, moves at most three steps, and goes back when control is turned off
+- New warnings: a radiator that gets no hot water while the other rooms warm up, and a valve open in a room that is already warm
+- District heating: cooling is measured on the water that really ran. Floors only take extra heat if it really cools the water better
+- The measured saving shows how certain it is (±)
+- Fixes: heating no longer starts at a time already past or from the wrong day's hours. It heats up to the warmer evening temperature, the autumn night's repeated hour is handled, and a flat tariff no longer counts as cheap. A tank never seen hot gets its weekly heat-up, and °F tanks work. Ventilation in shadow no longer stops the heating. Error readings (-40, 85) are never used or sent to valves. One room that fails no longer stops the others, and turning off always goes through. Saving hot water times no longer fails
+
 ## 0.35.0 – 2026-11-30
 - 3D house through the year: snow and a snowman in frost, autumn leaves and orange trees, blossom and flower beds in spring. Rain and snow fall, and fog and grey skies dim the light
 - Holidays in 3D: coloured Christmas lights along the roof (lit by day too), a Christmas tree with lights and a star, and a wreath on the front door. Also fireworks on New Year's Eve, Easter eggs, a Midsummer bonfire, Halloween pumpkins and a Shrovetide barrel
