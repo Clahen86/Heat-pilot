@@ -45,6 +45,7 @@ class Learning:
         self._in_comfort: dict[str, bool] = {}
         self._start: dict[str, dict[str, Any]] = {}  # room -> the comfort start being followed (lead_extra)
         self._prev_why: dict[str, str] = {}
+        self._arr: dict[str, dict[str, Any]] = {}  # room -> the next comfort start being followed (see_arrival)
 
     def save(self) -> None:
         try:
@@ -193,6 +194,56 @@ class Learning:
         if f and f.get("phase") == "pre" and why not in ("preheat", "comfort", "comfort_evening"):
             self._start.pop(room, None)  # the preheat was called off (window, away, a hold)
 
+    def see_arrival(self, room: str, now: datetime, nxt: datetime | None, goal: float | None, temp: float | None,
+                    in_comfort: bool, aiming: bool, learn: bool) -> None:
+        """Follows each comfort start by its own time, whatever the plan's reason was called (cheap, spread, sun …):
+        before it, when the room got warm; at it, warm or not (warm on time, per room); if not, how many minutes late.
+        A late start moves the room's start earlier, warm long before moves it later - only when learn (the room in
+        control, used today). aiming: what was asked at the start was comfort (not away, a window, a hold)."""
+        p = self._arr.get(room)
+        if p and now >= datetime.fromisoformat(p["at"]):
+            g = p["goal"]
+            if p.get("late") is None:  # the start itself
+                if not aiming or temp is None:
+                    self._arr.pop(room, None)
+                    return
+                ot = self.s["ontime"].setdefault(room, {"ok": 0, "n": 0})
+                ot["ok"], ot["n"] = round(ot["ok"] * 0.97, 3), round(ot["n"] * 0.97 + 1, 3)  # recent weeks weigh most
+                if temp >= g - 0.3:
+                    ot["ok"] = round(ot["ok"] + 1, 3)
+                    if learn and p.get("warm_at"):
+                        early = (now - datetime.fromisoformat(p["warm_at"])).total_seconds() / 60
+                        if early > EARLY_OK_MIN:
+                            self._move_lead(room, -(early - EARLY_OK_MIN))  # warm long before: start later next time
+                    self._arr.pop(room, None)
+                else:
+                    p["late"] = True
+                return
+            mins = (now - datetime.fromisoformat(p["at"])).total_seconds() / 60
+            if not aiming or mins > 240 or temp is None:
+                self._arr.pop(room, None)  # comfort was left (or a window, a hold) before it got warm
+            elif temp >= g - 0.3:
+                if learn:
+                    self._move_lead(room, mins)  # this many minutes late: start earlier next time
+                self._arr.pop(room, None)
+            return
+        if in_comfort or nxt is None or goal is None or nxt - now > timedelta(hours=8):
+            if p and p.get("late") is None and nxt is None:
+                self._arr.pop(room, None)
+            return
+        if not p or p["at"] != nxt.isoformat():
+            p = self._arr[room] = {"at": nxt.isoformat(), "goal": goal, "warm_at": None}
+        p["goal"] = goal
+        if temp is not None:
+            if temp >= goal - 0.3 and not p["warm_at"]:
+                p["warm_at"] = now.isoformat()
+            elif temp < goal - 0.6:
+                p["warm_at"] = None  # cooled again since: counted from when it last got warm
+
+    def ontime(self, room: str) -> dict[str, Any] | None:
+        ot = self.s["ontime"].get(room)
+        return {"pct": round(100 * ot["ok"] / ot["n"]), "n": round(ot["n"])} if ot and ot.get("n", 0) >= 1 else None
+
     # ---------- what it gave ----------
 
     def see_result(self, room: str, now: datetime, temp: float | None, want: float | None, comfort: float, why: str) -> None:
@@ -203,13 +254,7 @@ class Learning:
             sv[room] = round(sv.get(room, 0.0) + (comfort - want) / 60, 3)  # degree-hours
         elif want is None:
             sv[room] = round(sv.get(room, 0.0) + max(0.0, comfort - 12) / 60, 3)  # off (window): counted as down to 12°
-        was = self._in_comfort.get(room)
-        now_c = why in ("comfort", "manual", "preheat")
-        if now_c and was is False and temp is not None and want is not None:  # not on the first minute after a start
-            ot = self.s["ontime"].setdefault(room, {"ok": 0, "n": 0})
-            ot["n"] += 1
-            ot["ok"] += int(temp >= want - 0.5)
-        self._in_comfort[room] = now_c
+        # (warm on time is followed by see_arrival - by each comfort start's own time, not by the reason's name)
         for old in sorted(self.s["saved"])[:-60]:
             self.s["saved"].pop(old, None)
 

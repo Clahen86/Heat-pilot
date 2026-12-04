@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import air, alerts, brands, discover, features, hotwater, people, plan, pricefeed, sunfeed, supply, valves, ventilation
+from . import air, alerts, brands, discover, features, hotwater, people, plan, pricefeed, sunfeed, supply, thermal, valves, ventilation
 from .signals import Watch
 from .control import Sender, exercise_now
 from .learning import Learning, Model, seed
@@ -115,6 +115,7 @@ class Pilot:
 
         self.watchdog = watchdog.Watchdog(self.learning.s)
         self.model = Model(self.learning.s)
+        self.thermal = thermal.RoomModels(self.learning.s)
         self.sender = Sender()
         self.forecast: list[tuple[datetime, float, str]] = []
         self.clouds: dict[int, float] = {}       # cloud cover % per hour (weather forecast)
@@ -593,7 +594,17 @@ class Pilot:
                 manual = held if (on["manual"] or (held and held.get("card"))) else None  # the card's hold works without the feature
                 hours_today = by_day[now.weekday()]
                 self.model.see(a_id, now, temp, outdoor_now, heating_now, sunny, sun_up, sun_now)
-                nxt = plan.next_comfort({**plan.defaults(r), **r["cfg"]}, hours_today, now, by_day=by_day)
+                window_open = any((st.get(w) or {}).get("state") == "on" for w in r.get("windows") or [])
+                self.thermal.see(a_id, now, temp, outdoor_now, heating_now,
+                                 ((sun_now if sun_now is not None else 1.0 if sunny else 0.0) if sun_up else 0.0),
+                                 not window_open and not self.sensor_lost(r, now), self.model.loss(a_id), rate)
+                cfg_full = {**plan.defaults(r), **r["cfg"]}
+                nxt = plan.next_comfort(cfg_full, hours_today, now, by_day=by_day)
+                goal = plan.comfort_temp(cfg_full, by_day.get(nxt.weekday()), nxt) if nxt else None
+                if nxt and temp is not None and goal is not None and goal > temp + 0.1:
+                    mins = self.thermal.minutes_to(a_id, temp, goal, outdoor_now)
+                    if mins is not None:
+                        rate = mins / (goal - temp)  # the room's own heat model, once it forecasts well: minutes per degree from here
                 gap_h = (nxt - now).total_seconds() / 3600 if nxt else None
                 drop = self.model.drop(a_id, temp, outdoor_now, gap_h) if (temp is not None and gap_h is not None and gap_h <= 3) else None
                 today = now.date().isoformat()
@@ -624,8 +635,10 @@ class Pilot:
                     self.learning.see_presence(a_id, now, moving)
                 self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
                 self.learning.see_result(a_id, now, temp, want["temp"], r["cfg"]["comfort"], want["why"])
-                if not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now):
-                    self.learning.see_start(a_id, now, want["why"], temp, want["temp"])  # late / early comfort starts
+                in_comfort = plan.comfort_at(cfg_full, hours_today, now)
+                aiming = want["temp"] is not None and want["temp"] >= plan.comfort_temp(cfg_full, hours_today, now) - 0.6
+                self.learning.see_arrival(a_id, now, nxt, goal, temp, in_comfort, aiming,
+                                          not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now))
                 self.timelines[a_id] = plan.timeline(r, r["cfg"], now, by_day, temp, rate)
                 # Floor heating with a slow valve (a W600 keeps ~18 % open while the room is already over): when the room is
                 # more than half a degree over, the valve is turned off (or, without an off, asked 2° less) - and back once
@@ -643,7 +656,9 @@ class Pilot:
                 if r.get("heating") == "floor" and send is not None and temp is not None and want["why"] != "safe":
                     # Off at half a degree over - or already at 0.2 over while it is still climbing (0.3°/h or more): the
                     # floor keeps giving heat for an hour after the valve closes, so waiting for +0.5 ends at +1.
-                    pulled = temp > send + 0.5 or (temp > send + 0.2 and rising) or (pulled and temp > send + 0.1)
+                    # A floor that was seen to keep rising after it stopped (thermal.coast) is stopped that much earlier.
+                    early = min(1.0, self.thermal.coast(a_id) or 0.0) * 0.8
+                    pulled = temp > send + 0.5 or (temp > send + 0.2 - early and rising) or (pulled and temp > send + 0.1)
                     self.floor_pull[a_id] = pulled
                     if pulled:
                         send = max(send - 2.0, 5.0)
@@ -681,7 +696,8 @@ class Pilot:
                 out[a_id] = {"want": want, "temp": temp, "devices": devs, "calls": calls, "same": same, "mode": self.mode(a_id),
                              "heating": heating_now, "valve": valve_pct, "valve_asked": valve_asked, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
                              "learned": self.learning.known(a_id), "hours_today": by_day[now.weekday()],
-                             "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v}}
+                             "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v},
+                             "model": self.thermal.view(a_id), "ontime": self.learning.ontime(a_id)}
             except Exception:  # noqa: BLE001 - one room's odd device never stops the others
                 _LOGGER.exception("Room %s could not be worked out this minute", r.get("name"))
                 out[r["area_id"]] = {**(self.now.get(r["area_id"]) or {}), "calls": [], "error": True}  # nothing sent on a guess

@@ -367,7 +367,8 @@ const HA_LANG = "__HA_LANG__";
 const L0 = (((HA_LANG.startsWith("__") ? navigator.language : HA_LANG) || "en").slice(0, 2)).replace(/^(no|nn)$/, "nb");
 const LANG = ["da", "en", "de", "fr", "nl", "sv", "nb"].includes(L0) ? L0 : "en";
 document.documentElement.dataset.lang = LANG;
-const L = LANG === "da" ? "da" : "en";  // the texts are written in Danish and English; the others are translated from English below
+const L = LANG === "da" ? "da" : "en";
+const TXL = () => ({ ...T_X.en, ...(T_X[LANG] || {}) });  // the texts are written in Danish and English; the others are translated from English below
 const T = {
   da: { shadow: "Skygge", hero: "Kører i skygge", heroP: "Den viser, hvad den ville gøre i hvert rum – men styrer intet endnu.",
     agree: "{x} % enig med det, der styrer nu", away: "Alle ude – sænket", rooms: "Rum", why: { comfort: "Komfort", setback: "Sænket", night: "Nat", away: "Alle ude", window: "Vindue åbent", manual: "Skruet i hånden" },
@@ -492,6 +493,16 @@ Object.assign(T, {"da": {"onTimeShadow": "Måles, når Varmepilot styrer", "mSav
 T.heating = T.heating3;
 Object.assign(T, {"da": {houseAll: "Hele huset", lgHeat: "Varmer", lgOk: "Komfort", lgLow: "Sænket", allRooms: "Alle {n}", helpLink: "🛟 Hjælp", ventShort: "ventilation"},
   "en": {houseAll: "The whole house", lgHeat: "Heating", lgOk: "Comfort", lgLow: "Lowered", allRooms: "All {n}", helpLink: "🛟 Help", ventShort: "ventilation"}}[L]);
+// Texts added with the smarter heating (room model, prices with the heat pump's efficiency, heat source, faults) - all 7 languages here.
+const T_X = {
+  da: { fc: "forudsiger ±{x}° en time frem", fcLearn: "lærer rummets varmemodel (±{x}°)", ontime: "varm til tiden {x} %", notReady: "Lærer stadig rummet – dets plan er endnu usikker. Den bliver sikker af sig selv efter nogle dage." },
+  en: { fc: "forecasts ±{x}° an hour ahead", fcLearn: "learning the room's heat model (±{x}°)", ontime: "warm on time {x} %", notReady: "Still learning this room – its plan isn't certain yet. It gets there by itself in a few days." },
+  de: { fc: "sagt ±{x}° eine Stunde voraus", fcLearn: "lernt das Wärmemodell des Raums (±{x}°)", ontime: "rechtzeitig warm {x} %", notReady: "Lernt den Raum noch – sein Plan ist noch unsicher. Das kommt von selbst in ein paar Tagen." },
+  fr: { fc: "prévoit à ±{x}° une heure à l’avance", fcLearn: "apprend le modèle thermique de la pièce (±{x}°)", ontime: "chaude à l’heure {x} %", notReady: "Apprend encore la pièce – son plan n’est pas encore sûr. Cela vient tout seul en quelques jours." },
+  nl: { fc: "voorspelt ±{x}° een uur vooruit", fcLearn: "leert het warmtemodel van de kamer (±{x}°)", ontime: "op tijd warm {x} %", notReady: "Leert de kamer nog – het plan is nog onzeker. Dat komt vanzelf in een paar dagen." },
+  sv: { fc: "förutser ±{x}° en timme framåt", fcLearn: "lär sig rummets värmemodell (±{x}°)", ontime: "varmt i tid {x} %", notReady: "Lär sig fortfarande rummet – planen är ännu osäker. Det ordnar sig själv på några dagar." },
+  nb: { fc: "forutsier ±{x}° en time frem", fcLearn: "lærer rommets varmemodell (±{x}°)", ontime: "varmt i tide {x} %", notReady: "Lærer fortsatt rommet – planen er ennå usikker. Det ordner seg selv på noen dager." },
+};
 const T_NEW = {"de": {"Measured on the heat meter since {d}: {x} % saved": "Am Wärmezähler gemessen seit {d}: {x} % gespart", "Measured on the heat meter since {d}: {x} % more than before": "Am Wärmezähler gemessen seit {d}: {x} % mehr als vorher", "Valve not opening": "Ventil öffnet nicht", "Window contact not responding": "Fensterkontakt antwortet nicht", "The whole house": "Das ganze Haus", "Heating": "Heizt", "Comfort": "Komfort", "Lowered": "Abgesenkt", "All {n}": "Alle {n}", "🛟 Help": "🛟 Hilfe", "ventilation": "Lüftung"},
   "fr": {"Measured on the heat meter since {d}: {x} % saved": "Mesuré sur le compteur depuis le {d} : {x} % d'économie", "Measured on the heat meter since {d}: {x} % more than before": "Mesuré sur le compteur depuis le {d} : {x} % de plus qu'avant", "Valve not opening": "La vanne ne s'ouvre pas", "Window contact not responding": "Contact de fenêtre ne répond pas", "The whole house": "Toute la maison", "Heating": "Chauffe", "Comfort": "Confort", "Lowered": "Abaissé", "All {n}": "Toutes ({n})", "🛟 Help": "🛟 Aide"},
   "nl": {"Measured on the heat meter since {d}: {x} % saved": "Gemeten op de warmtemeter sinds {d}: {x} % bespaard", "Measured on the heat meter since {d}: {x} % more than before": "Gemeten op de warmtemeter sinds {d}: {x} % meer dan eerst", "Valve not opening": "Klep gaat niet open", "Window contact not responding": "Raamcontact reageert niet", "The whole house": "Het hele huis", "Heating": "Verwarmt", "Comfort": "Comfort", "Lowered": "Verlaagd", "All {n}": "Alle {n}", "🛟 Help": "🛟 Hulp", "ventilation": "ventilatie"},
@@ -1567,7 +1578,7 @@ function nowTab(rooms) {
   const lg = data.learning || {}, heating = rooms.filter((r) => r.heating).length;
   const anyControl = rooms.some((r) => r.mode === "control");  // in shadow another system heats: not Heat Pilot's result
   const sunMax = (g) => g ? Math.max(...Object.values(g)) : 0;
-  const learnRows = rooms.map((r) => `<div class="lrow"><b>${esc(r.name)}</b><span>${r.hours_today == null ? T.learning : r.hours_today.length ? T.uses.replace("{h}", ranges(r.hours_today)) : T.notUsed} · ${r.rate_n ? T.rate.replace("{x}", num(r.rate, 0)) : T.rateDefault}${r.loss ? " · " + T.lossTxt.replace("{x}", num(ddeg(r.loss * 20), 1)) : ""}${sunMax(r.sun_gain) > 0.2 ? " · " + T.sunTxt.replace("{x}", num(ddeg(sunMax(r.sun_gain)), 1)) : ""}${r.comfort_learned ? " · " + num(deg(r.cfg.comfort)) + "° " + T.learnedC : ""}</span></div>`).join("");
+  const learnRows = rooms.map((r) => `<div class="lrow"><b>${esc(r.name)}</b><span>${r.hours_today == null ? T.learning : r.hours_today.length ? T.uses.replace("{h}", ranges(r.hours_today)) : T.notUsed} · ${r.rate_n ? T.rate.replace("{x}", num(r.rate, 0)) : T.rateDefault}${r.model && r.model.err != null ? " · " + (r.model.trusted ? TXL().fc : TXL().fcLearn).replace("{x}", num(ddeg(r.model.err), 1)) : ""}${r.ontime ? " · " + TXL().ontime.replace("{x}", r.ontime.pct) : ""}${r.loss ? " · " + T.lossTxt.replace("{x}", num(ddeg(r.loss * 20), 1)) : ""}${sunMax(r.sun_gain) > 0.2 ? " · " + T.sunTxt.replace("{x}", num(ddeg(sunMax(r.sun_gain)), 1)) : ""}${r.comfort_learned ? " · " + num(deg(r.cfg.comfort)) + "° " + T.learnedC : ""}</span></div>`).join("");
   const sk = skyNow(), floors = (data.floors || []).filter((f) => rooms.some((r) => r.floor_id === f.floor_id)).sort((a, b) => b.level - a.level);
   const loose = rooms.filter((r) => !floors.some((f) => f.floor_id === r.floor_id));
   if (!floors.some((f) => f.floor_id === floorSel)) floorSel = floors.length ? (floors.find((f) => f.level === 0) || floors[0]).floor_id : null;
@@ -1790,7 +1801,7 @@ function openRoom(id) {
     <div class="legend" style="margin-top:6px"><span><i style="background:var(--text)"></i>${T.chartPast}</span><span><i style="background:${col}"></i>${T.chartPlan}</span></div>
     <p class="eyebrow" style="margin-top:18px">${T.devicesT}</p><div class="muted">${(r.devices || []).map((d) => `${esc(d.name)} · ${esc(d.brand)} · ${d.state === "off" ? T.off : num(deg(d.setpoint)) + "°"}${d.action === "heating" ? " 🔥" : ""}`).join("<br>")}</div>
     <p class="eyebrow" style="margin-top:18px">${T.modeT}</p>
-    <div class="row" style="border-top:0"><div class="t"><span>${T.modeH}</span></div><div class="seg" data-modeseg>${["shadow", "control", "off"].map((m) => `<button data-mode="${m}" class="${(r.mode || "shadow") === m ? "on" : ""}">${T.modes[m]}</button>`).join("")}</div></div>
+    ${(r.mode || "shadow") !== "control" && r.model && !r.model.trusted ? `<p class="muted" style="margin:0 0 6px;font-size:12.5px">${TXL().notReady}</p>` : ""}<div class="row" style="border-top:0"><div class="t"><span>${T.modeH}</span></div><div class="seg" data-modeseg>${["shadow", "control", "off"].map((m) => `<button data-mode="${m}" class="${(r.mode || "shadow") === m ? "on" : ""}">${T.modes[m]}</button>`).join("")}</div></div>
     <p class="eyebrow" style="margin-top:18px">${T.settingsT}</p>`;
   const sheetbox = document.getElementById("sheetbox"), sameRoom = lastRoom === id && document.getElementById("sheet")?.classList.contains("open");
   lastRoom = id;
