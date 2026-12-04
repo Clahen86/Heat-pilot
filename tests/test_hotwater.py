@@ -35,9 +35,25 @@ def test_legionella_on_cheap_after_a_week():
 
 
 def test_hot_enough_remembered():
+    st, hot = {}, {"water_heater.vvb": {"state": "eco", "attributes": {"current_temperature": 65}}}
+    d("mid", st, states=hot)
+    assert "hot" not in st  # one hot reading isn't the heat-up yet
+    later = NOW + timedelta(minutes=20)
+    d("mid", st, states=hot, now=later)
+    assert st["hot"] == later.isoformat()
+
+
+def test_a_tank_never_seen_hot_gets_its_heat_up():
     st = {}
-    d("mid", st, states={"water_heater.vvb": {"state": "eco", "attributes": {"current_temperature": 65}}})
-    assert st["hot"] == NOW.isoformat()
+    assert d("dear", st)["why"] == "dear"  # never hot since it was watched: due - a cheap hour is waited for …
+    assert d("dear", st, now=NOW + timedelta(days=1))["why"] == "legionella"  # … one day at most (not forever)
+    assert d(None, {"hot": (NOW - timedelta(days=7, hours=1)).isoformat()})["why"] == "legionella"  # no prices: when due
+
+
+def test_fahrenheit_tank():
+    wh = {"water_heater.vvb": {"state": "eco", "attributes": {"current_temperature": 122, "temperature": 125, "min_temp": 86, "max_temp": 167}}}
+    out = decide({"entity": "water_heater.vvb", "ready": []}, {"hot": NOW.isoformat()}, wh, "cheap", NOW, fahrenheit=True)
+    assert out["temp"] == 50.0 and out["calls"][0]["data"]["temperature"] == 140  # 60 °C sent as 140 °F
 
 
 def test_switch_with_sensor_hysteresis():

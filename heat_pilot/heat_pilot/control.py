@@ -53,8 +53,14 @@ class Sender:
         return out
 
     async def send(self, ha: Any, calls: list[dict[str, Any]], now: datetime, wrote) -> None:
+        failed: set[str] = set()
         for c in calls:
             e = c["data"].get("entity_id")
+            if e in failed:
+                # an earlier step for this device failed (its mode or preset): the rest would land on a device in the
+                # wrong state - it all goes again next round
+                self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": False, "skipped": True})
+                continue
             try:
                 await ha.call_service(c["domain"], c["service"], dict(c["data"]))
                 self.last[e] = now
@@ -62,6 +68,7 @@ class Sender:
                     wrote(e, c["data"]["temperature"], now)
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": True})
             except Exception as err:  # noqa: BLE001
+                failed.add(e)
                 _LOGGER.warning("Could not send %s.%s to %s: %s", c["domain"], c["service"], e, err)
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": False})
         del self.log[60:]

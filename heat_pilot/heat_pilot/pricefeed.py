@@ -1,5 +1,5 @@
 # Shared with Energy Pilot (energy_pilot/pricefeed.py) - the same price integrations, read the same way.
-"""Reading coming prices from any price integration, today and tomorrow - and filling what's missing.
+"""Reading coming prices (kept by the moment in UTC, so the autumn night's two 02:00 hours stay apart) from any price integration, today and tomorrow - and filling what's missing.
 
 Price integrations keep the coming prices in different places and shapes:
 - Strømligning: "prices" [{start, end, price}] on the current-price sensor, tomorrow on a separate "…tomorrow…" entity
@@ -14,7 +14,7 @@ the user's own prices, so the plan always reaches as far as anything is known.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -46,10 +46,12 @@ def parse(attrs: dict[str, Any], tz: ZoneInfo, day0: datetime) -> dict[datetime,
             continue
         # A bare list of numbers (Nord Pool "today"/"tomorrow", one per hour or quarter).
         if all(isinstance(x, (int, float)) for x in items):
-            base = day0 + timedelta(days=1 if "tomorrow" in key else 0)
-            step = timedelta(hours=24 / len(items)) if len(items) in (24, 23, 25, 96, 92, 100) else timedelta(hours=1)
+            base = (day0 + timedelta(days=1 if "tomorrow" in key else 0)).replace(hour=0, minute=0, second=0, microsecond=0)
+            base = datetime(base.year, base.month, base.day, tzinfo=tz).astimezone(timezone.utc)  # local midnight, as a moment
+            step = timedelta(minutes=15) if len(items) in (92, 96, 100) else timedelta(hours=1)
             for i, v in enumerate(items):
-                out[base + i * step] = float(v) / (1000 if per_mwh else 1)
+                # counted on real time (UTC), not the wall clock: the autumn night has 25 hours, the spring night 23
+                out[(base + i * step).astimezone(timezone.utc)] = float(v) / (1000 if per_mwh else 1)
             continue
         for item in items:
             if not isinstance(item, dict):
@@ -63,7 +65,7 @@ def parse(attrs: dict[str, Any], tz: ZoneInfo, day0: datetime) -> dict[datetime,
                 value = value / 100
             elif used == "electricity_price" and abs(value) > 100:
                 value = value / 10_000_000  # Zonneplan gives tenths of a micro-euro
-            out[start.astimezone(tz)] = float(value) / (1000 if per_mwh else 1)
+            out[start.astimezone(timezone.utc)] = float(value) / (1000 if per_mwh else 1)
     return out
 
 
@@ -130,12 +132,12 @@ def collect(states: dict[str, dict], entity_id: str | None, own: list[dict[str, 
         for p in service or []:  # prices an integration gives through its action
             when = _when(p.get("start"), tz)
             if when is not None:
-                prices[when.astimezone(tz)] = float(p["price"])
+                prices[when.astimezone(timezone.utc)] = float(p["price"])
     mine = {}
     for p in own or []:
         when = _when(p.get("start"), tz)
         if when is not None and isinstance(p.get("price"), (int, float)):
-            mine[when.astimezone(tz)] = float(p["price"])
+            mine[when.astimezone(timezone.utc)] = float(p["price"])
     filled = 0
     if prices and mine:
         # Same level as the user's own prices: the mean difference where both are known.

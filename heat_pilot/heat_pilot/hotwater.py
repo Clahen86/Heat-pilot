@@ -16,6 +16,7 @@ WORDS = re.compile(r"water_heater|varmtvand|varmvann|varmvatten|hot_?water|dhw|b
                    r"tank|vvb|beholder|cumulus|chauffe_eau|ballon|warmtepomp_boiler", re.I)
 DEFAULT = {"min": 45.0, "normal": 52.0, "max": 60.0, "legionella": 65.0, "ready": ["06:30", "19:00"]}
 LEGIONELLA_DAYS = 7
+LEGIONELLA_HOLD_MIN = 20  # the tank must stay this hot this long before the heat-up counts (one warm reading isn't it)
 
 
 def find(states: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
@@ -36,11 +37,17 @@ def _num(v: Any) -> float | None:
         return None
 
 
-def temp_now(cfg: dict[str, Any], states: dict[str, Any]) -> float | None:
+def _c(v: float | None, fahrenheit: bool) -> float | None:
+    return None if v is None else round((v - 32) * 5 / 9, 1) if fahrenheit else v
+
+
+def temp_now(cfg: dict[str, Any], states: dict[str, Any], fahrenheit: bool = False) -> float | None:
+    """The tank's temperature in °C - a sensor in its own unit, a water heater in the home's."""
     if cfg.get("temp"):
-        return _num((states.get(cfg["temp"]) or {}).get("state"))
+        s = states.get(cfg["temp"]) or {}
+        return _c(_num(s.get("state")), "F" in str((s.get("attributes") or {}).get("unit_of_measurement") or ""))
     if (e := cfg.get("entity") or "").startswith("water_heater."):
-        return _num(((states.get(e) or {}).get("attributes") or {}).get("current_temperature"))
+        return _c(_num(((states.get(e) or {}).get("attributes") or {}).get("current_temperature")), fahrenheit)
     return None
 
 
@@ -58,18 +65,28 @@ def _ready_soon(cfg: dict[str, Any], now: datetime, hours: float = 2.0) -> bool:
     return False
 
 
-def decide(cfg: dict[str, Any], state: dict[str, Any], states: dict[str, Any], level: str | None, now: datetime) -> dict[str, Any] | None:
-    """The tank's temperature to aim for now, and why. `state` keeps when it was last hot enough against legionella."""
+def decide(cfg: dict[str, Any], state: dict[str, Any], states: dict[str, Any], level: str | None, now: datetime,
+           fahrenheit: bool = False) -> dict[str, Any] | None:
+    """The tank's temperature to aim for now, and why. `state` keeps when it was last hot enough against legionella
+    (and since when it was watched, so a tank never yet seen hot gets its heat-up too)."""
     e = cfg.get("entity") or ""
     if not e or e not in states:
         return None
     c = {**DEFAULT, **{k: v for k, v in cfg.items() if v not in (None, "")}}
-    t = temp_now(cfg, states)
+    t = temp_now(cfg, states, fahrenheit)
+    state.setdefault("since", now.isoformat())
     if t is not None and t >= float(c["legionella"]) - 1:
-        state["hot"] = now.isoformat()
+        state.setdefault("hot_from", now.isoformat())
+        if now - datetime.fromisoformat(state["hot_from"]) >= timedelta(minutes=LEGIONELLA_HOLD_MIN):
+            state["hot"] = now.isoformat()
+    else:
+        state.pop("hot_from", None)
     last_hot = datetime.fromisoformat(state["hot"]) if state.get("hot") else None
-    legion_due = last_hot is None or now - last_hot >= timedelta(days=LEGIONELLA_DAYS)
-    if legion_due and (level == "cheap" or (last_hot is not None and now - last_hot >= timedelta(days=LEGIONELLA_DAYS + 1))):
+    ref = last_hot or datetime.fromisoformat(state["since"]) - timedelta(days=LEGIONELLA_DAYS)  # never seen hot: due now
+    legion_due = now - ref >= timedelta(days=LEGIONELLA_DAYS)
+    # due: in a cheap hour - or, a day overdue (or with no prices to wait for), whatever the price
+    if legion_due and (level == "cheap" or level is None or now - ref >= timedelta(days=LEGIONELLA_DAYS + 1)
+                       or state.get("hot_from")):
         target, why = float(c["legionella"]), "legionella"
     elif level == "cheap":
         target, why = float(c["max"]), "cheap"
@@ -80,16 +97,16 @@ def decide(cfg: dict[str, Any], state: dict[str, Any], states: dict[str, Any], l
     else:
         target, why = float(c["normal"]), "normal" if level else "no_price"
     heat = None if t is None else t < target - (0 if e.startswith("water_heater.") else 2)
-    return {"target": target, "why": why, "temp": t, "heating": heat, "level": level, "calls": calls(e, target, t, why, states),
+    return {"target": target, "why": why, "temp": t, "heating": heat, "level": level, "calls": calls(e, target, t, why, states, fahrenheit),
             "last_hot": state.get("hot"), "mode": cfg.get("mode") or "shadow", "entity": e}
 
 
-def calls(e: str, target: float, t: float | None, why: str, states: dict[str, Any]) -> list[dict[str, Any]]:
+def calls(e: str, target: float, t: float | None, why: str, states: dict[str, Any], fahrenheit: bool = False) -> list[dict[str, Any]]:
     st = states.get(e) or {}
     if e.startswith("water_heater."):
         a = st.get("attributes") or {}
-        lo, hi = _num(a.get("min_temp")) or 30.0, _num(a.get("max_temp")) or 75.0
-        val = round(max(lo, min(hi, target)))
+        lo, hi = _num(a.get("min_temp")) or (86.0 if fahrenheit else 30.0), _num(a.get("max_temp")) or (167.0 if fahrenheit else 75.0)
+        val = round(max(lo, min(hi, target * 9 / 5 + 32 if fahrenheit else target)))  # in the home's unit
         if _num(a.get("temperature")) == val:
             return []
         return [{"domain": "water_heater", "service": "set_temperature", "data": {"entity_id": e, "temperature": val}}]
@@ -108,12 +125,12 @@ def calls(e: str, target: float, t: float | None, why: str, states: dict[str, An
     return []
 
 
-def handback(cfg: dict[str, Any], states: dict[str, Any]) -> list[dict[str, Any]]:
+def handback(cfg: dict[str, Any], states: dict[str, Any], fahrenheit: bool = False) -> list[dict[str, Any]]:
     """Back to shadow: the tank to its normal temperature (or the immersion heater on, with its own thermostat)."""
     e = cfg.get("entity") or ""
     c = {**DEFAULT, **{k: v for k, v in cfg.items() if v not in (None, "")}}
     if e.startswith("water_heater."):
-        return calls(e, float(c["normal"]), None, "normal", states)
+        return calls(e, float(c["normal"]), None, "normal", states, fahrenheit)
     if e.startswith("switch.") and (states.get(e) or {}).get("state") == "off":
         return [{"domain": "switch", "service": "turn_on", "data": {"entity_id": e}}]
     return []

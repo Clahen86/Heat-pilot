@@ -25,6 +25,7 @@ NIGHT_TO = 6     # … to this one (both chosen in the settings)
 AWAY = 17.0
 HOLIDAY = 15.0
 PRICE_FLEX = 1.0  # degrees up in the cheapest hours / down in the dearest (electric heating)
+SUN_TRUST = 0.7  # of the sun forecast before a comfort time, this share is counted on when starting the heat
 FLOOR_DROP = 2.0  # water floor heating is slow (a concrete floor takes hours): never more than this below comfort
 
 
@@ -75,13 +76,22 @@ def base(c: dict[str, Any], hours: list[int] | None, t: datetime) -> tuple[float
     return (c["night"], "night") if (h >= NIGHT_FROM or h < NIGHT_TO) else (c["setback"], "setback")
 
 
-def next_comfort(c: dict[str, Any], hours: list[int] | None, now: datetime, within_h: int = 8) -> datetime | None:
-    t = now.replace(minute=0, second=0, microsecond=0)
+def next_comfort(c: dict[str, Any], hours: list[int] | None, now: datetime, within_h: int = 8,
+                 by_day: dict[int, list[int] | None] | None = None) -> datetime | None:
+    """The next quarter (after the one now) that is a comfort time - each day's own learned hours when by_day is given
+    (past midnight it is tomorrow's hours that count, not today's)."""
+    t = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
     for _ in range(within_h * 4):
         t += timedelta(minutes=15)
-        if comfort_at(c, hours, t):
+        if comfort_at(c, by_day.get(t.weekday(), hours) if by_day is not None else hours, t):
             return t
     return None
+
+
+def comfort_temp(c: dict[str, Any], hours: list[int] | None, t: datetime) -> float:
+    """The temperature wanted at a comfort time - the warmer evening when it falls in the evening."""
+    v, why = base(c, hours, t)
+    return v if why in ("comfort", "evening") else c["comfort"]
 
 
 def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], now: datetime,
@@ -89,7 +99,7 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
            temp: float | None = None, rate: float | None = None, occupied: bool = False, shower: bool = False,
            sun: bool = False, summer: bool = False, holiday: str | None = None, owner_away: bool = False,
            coming: bool = False, price: str | None = None, spread: bool = False, cooling: bool = False,
-           extra: dict[str, Any] | None = None) -> dict[str, Any]:
+           extra: dict[str, Any] | None = None, by_day: dict[int, list[int] | None] | None = None) -> dict[str, Any]:
     """{"temp": °C or None (off), "why": key, "until": time the reason ends or None}.
 
     extra (all optional, from what was learned and seen): door (a door in the room open a while), noshow (nobody in
@@ -126,32 +136,41 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
             e += timedelta(minutes=15)
         until = e
     elif why not in ("occupied", "shower"):
-        nxt = next_comfort(c, hours, now)
+        nxt = next_comfort(c, hours, now, by_day=by_day)
         if nxt is not None:
             until = nxt
+            goal = comfort_temp(c, by_day.get(nxt.weekday(), hours) if by_day is not None else hours, nxt)
             # Start in time: warm when the room is used - the learned minutes per degree from where it is now.
             if temp is not None and rate:
-                lead = max(0.0, c["comfort"] - temp) * rate
-                if lead > 0:
-                    lead = max(0.0, lead + float(x.get("lead_extra") or 0.0))  # learned from late / early starts
                 gentle = spread or x.get("arm") == "gentle"
-                if gentle:
-                    lead *= 1.5  # district cooling poor (or today's strategy): start earlier, warm gently
-                if x.get("arm") == "early":
-                    lead *= 1.4
-                if x.get("cold_snap"):
-                    lead *= 1.3  # much colder weather coming: start earlier
-                if x.get("noshow"):
-                    lead = 0  # nobody has been in the room today: warm it when someone comes
-                if x.get("sun_ahead", 0) >= max(0.3, (c["comfort"] - temp) * 0.6):
-                    sun = True  # the sun will do most of it before the room is used
-                if now >= nxt - timedelta(minutes=lead) and c["comfort"] > t:
+
+                def lead_for(deficit: float) -> float:
+                    lead = max(0.0, deficit) * rate
+                    if lead > 0:
+                        lead = max(0.0, lead + float(x.get("lead_extra") or 0.0))  # learned from late / early starts
+                    if gentle:
+                        lead *= 1.5  # district cooling poor (or today's strategy): start earlier, warm gently
+                    if x.get("arm") == "early":
+                        lead *= 1.4
+                    if x.get("cold_snap"):
+                        lead *= 1.3  # much colder weather coming: start earlier
+                    return 0.0 if x.get("noshow") else lead  # nobody in the room today: warm it when someone comes
+
+                sun_ahead = float(x.get("sun_ahead") or 0.0)
+                full = lead_for(goal - temp)
+                # what the sun is forecast to give before then is counted - only part of it (clouds come and go)
+                lead = lead_for(goal - temp - SUN_TRUST * sun_ahead)
+                if sun_ahead >= max(0.3, goal - temp):
+                    sun = True  # the sun will do it all before the room is used
+                if now >= nxt - timedelta(minutes=lead) and goal > t:
                     if sun:
-                        t, why = t, "sun"  # the sun warms it for free
+                        why = "sun"  # the sun warms it now (or will do it all): no heating for it
                     elif gentle:
-                        t, why = min(c["comfort"], temp + 0.5), "spread"  # a little at a time: low return temperature
+                        t, why = min(goal, temp + 0.5), "spread"  # a little at a time: low return temperature
                     else:
-                        t, why = c["comfort"], "preheat"
+                        t, why = goal, "preheat"
+                elif sun and now >= nxt - timedelta(minutes=full) and goal > t:
+                    why = "sun"  # it would have started heating now - the sun warms it for free instead
     if x.get("door") and t is not None and why not in ("shower",):
         t, why = t - 2.0, "door"  # a door open to the outside or a cold room: a little lower, not off
     if x.get("buffer") and room.get("heating") == "floor" and why not in ("setback", "night"):

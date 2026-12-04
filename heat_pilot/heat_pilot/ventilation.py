@@ -163,6 +163,8 @@ def level_value(unit: dict[str, Any], states: dict[str, Any], level: str) -> Any
         opts = (s.get("attributes") or {}).get("options") or []
         pairs = [(int(m.group()), o) for o in opts if (m := re.search(r"\d+", str(o)))]
         usable = sorted([p for p in pairs if p[0] > 0] or pairs)
+        if not usable:
+            return None  # the unit lists no levels it can be set to (yet): nothing to send
         idx = {"low": 0, "normal": 1, "high": len(usable) - 2, "boost": len(usable) - 1}[level]
         return usable[max(0, min(len(usable) - 1, idx))][1]
     return {"low": 20, "normal": 40, "high": 70, "boost": 100}[level]
@@ -171,6 +173,8 @@ def level_value(unit: dict[str, Any], states: dict[str, Any], level: str) -> Any
 def calls(unit: dict[str, Any], states: dict[str, Any], level: str) -> list[dict[str, Any]]:
     """What to send for this level - only what isn't so already. A unit with its own mode is put in manual first."""
     v = level_value(unit, states, level)
+    if v is None:
+        return []  # no level to set: the unit isn't put in manual for nothing
     out = []
     ms = unit.get("mode_select")
     if ms and str((states.get(ms) or {}).get("state")).lower() != "manual":

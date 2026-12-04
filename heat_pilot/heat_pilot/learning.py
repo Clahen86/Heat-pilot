@@ -333,8 +333,9 @@ class Model:
         from .sunfeed import hour_key
         g = self.s["sun"].get(room) or {}
         total, t = 0.0, start
-        while hours > 0:
-            step = min(1.0, hours)
+        while hours > 1e-6:
+            to_hour = 1.0 - (t.minute * 60 + t.second) / 3600  # up to the next whole hour, so each hour gets its own factor
+            step = min(to_hour if to_hour > 0 else 1.0, hours)
             f = 1.0 if sun is None else sun.get(hour_key(t), 0.0)
             total += (g.get(str(t.hour)) or 0.0) * f * step
             t += timedelta(hours=step)

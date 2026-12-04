@@ -167,6 +167,9 @@ def price_level(prices: dict[datetime, float], now: datetime) -> str | None:
         return None
     cur = prices[max(past)]
     lo, hi = ahead[len(ahead) // 4], ahead[(3 * len(ahead)) // 4]
+    mean = sum(ahead) / len(ahead)
+    if hi - lo < max(0.01, 0.05 * abs(mean)):
+        return "mid"  # a flat tariff (or nearly): no hour is cheaper to heat in than another
     return "cheap" if cur <= lo else "dear" if cur >= hi else "mid"
 
 

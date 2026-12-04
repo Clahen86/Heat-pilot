@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 import logging
+import math
+import re
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -40,6 +42,11 @@ def floor_level(name: str) -> int:
     if re.search(r"1\.? ?sal|first|upstairs|ober|övervåning|overetasje|étage|eerste|1st|2\.? ?etage", n):
         return 1
     return 0
+
+
+def _sane(v: float | None) -> bool:
+    """A room temperature that can be true (°C): not missing, not NaN, not a sensor's -40 or 85 error value."""
+    return v is not None and math.isfinite(v) and -20.0 <= v <= 45.0
 
 
 def _num(s: dict[str, Any] | None) -> float | None:
@@ -325,7 +332,7 @@ class Pilot:
                 todo += hw["calls"]
                 self.hw_last_call = now
         if getattr(self, "hw_handback", None):
-            todo += hotwater.handback(self.hw_handback, self.ha.states)
+            todo += hotwater.handback(self.hw_handback, self.ha.states, self.fahrenheit)
             self.hw_handback = None
         if self.vent and getattr(self, "vent_handback", False):
             todo += ventilation.handback_calls(self.vent, self.ha.states)
@@ -431,11 +438,19 @@ class Pilot:
     # ---------- every minute ----------
 
     def room_temp(self, room: dict[str, Any]) -> float | None:
+        """The room's own sensor while it is fresh and believable, else the average of its thermostats' readings."""
         st = self.ha.states
-        if room.get("temp_sensor") and (t := self.sensor_c(room["temp_sensor"])) is not None:
+        now = datetime.now(ZoneInfo(self.ha.config.get("time_zone") or "UTC"))
+        if room.get("temp_sensor") and not self.sensor_gone(room, now) and _sane(t := self.sensor_c(room["temp_sensor"])):
             return t
-        vals = [self.c(a.get("current_temperature")) for th in room["thermostats"]
-                if isinstance(a := (st.get(th["entity_id"]) or {}).get("attributes"), dict) and a.get("current_temperature") is not None]
+        vals = []
+        for th in room["thermostats"]:
+            s = st.get(th["entity_id"]) or {}
+            if s.get("state") in ("unavailable", "unknown"):
+                continue  # an unavailable thermostat keeps its last reading as an attribute: not believed
+            v = self.c((s.get("attributes") or {}).get("current_temperature"))
+            if _sane(v):
+                vals.append(v)
         return round(sum(vals) / len(vals), 1) if vals else None
 
     def tick(self) -> None:
@@ -484,7 +499,7 @@ class Pilot:
         hw_cfg = self.settings.get("hotwater") or {}
         hw_state = self.settings.setdefault("hotwater_state", {})
         hot_before = hw_state.get("hot")
-        self.hw_now = hotwater.decide(hw_cfg, hw_state, st, level, now) if hw_cfg.get("entity") else None
+        self.hw_now = hotwater.decide(hw_cfg, hw_state, st, level, now, self.fahrenheit) if hw_cfg.get("entity") else None
         if hw_state.get("hot") != hot_before and (not hot_before or hw_state["hot"][:13] != hot_before[:13]):
             self.save()  # when the tank was last hot enough (against legionella) - at most once an hour
         sun_attr = (st.get("sun.sun") or {}).get("attributes") or {}
@@ -545,124 +560,131 @@ class Pilot:
                              "bypass": ventilation.bypass_open(self.vent, st), "calls": ventilation.calls(self.vent, st, want_v["level"]),
                              "temps": {k: self.sensor_c(self.vent.get(k)) for k in ("outdoor", "supply", "extract", "exhaust")},
                              "name": self.vent["name"], "model": self.vent.get("model")}
-            cooling = cooling or want_v["cooling"]
+            if vs.get("mode") == "control" and not want_v.get("paused"):
+                cooling = cooling or want_v["cooling"]  # only what the unit really does: a shadow or paused unit cools nothing
         self.cooling_flag = cooling
         out = {}
         heat_n = cold_n = 0
         for r in rooms:
-            a_id = r["area_id"]
-            temp = self.room_temp(r)
-            rate, _n = self.learning.rate(a_id, r["heating"], outdoor)
-            own = (self.settings.get("rooms") or {}).get(a_id, {})
-            no_learn = bool(own.get("no_learning"))  # a room hardly used: its own hours and comfort, nothing learned
-            own_hours = bool(own.get("fixed_hours")) or no_learn
-            by_day = {d: (None if own_hours else self.learning.hours(a_id, d)) for d in range(7)}
-            moving = any((st.get(p) or {}).get("state") == "on" or self._recent_on(st.get(p), now) for p in r["presence"])
-            # Heating now: as the valve says - or, for one that never says (an Aqara E1), by its valve position or its
-            # setpoint above the room (valves.py). Learned from: how fast the room warms, and what the sun gives.
-            heating_now = valves.heating(st, r["thermostats"], temp, self.c)
-            valve_pct = valves.room_position(st, r["thermostats"])
-            # the valve was asked to heat (its own setpoint a degree over the room): only then is a closed valve stuck
-            sps = [self.c(((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")) for th in r["thermostats"]]
-            valve_asked = temp is not None and any(sp is not None and sp >= temp + 1 for sp in sps)
-            self.watch.see(r, st, now, heating_now, temp)
-            signs = on["signals"] and self.watch.someone(r, st)
-            controlled = self.mode(a_id) == "control"
-            for th in r["thermostats"]:
-                sp = ((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")
-                self.watch.see_setpoint(a_id, th["entity_id"], self.c(sp) if isinstance(sp, (int, float)) else None, now,
-                                        controlled and on["manual"], sensor_switched(st, th["entity_id"], now))
-            held = self.watch.manual_for(a_id, now)
-            manual = held if (on["manual"] or (held and held.get("card"))) else None  # the card's hold works without the feature
-            hours_today = by_day[now.weekday()]
-            self.model.see(a_id, now, temp, outdoor_now, heating_now, sunny, sun_up, sun_now)
-            nxt = plan.next_comfort({**plan.defaults(r), **r["cfg"]}, hours_today, now)
-            gap_h = (nxt - now).total_seconds() / 3600 if nxt else None
-            drop = self.model.drop(a_id, temp, outdoor_now, gap_h) if (temp is not None and gap_h is not None and gap_h <= 3) else None
-            today = now.date().isoformat()
-            seen_today = any(((st.get(p) or {}).get("last_changed") or "")[:10] == today or (st.get(p) or {}).get("state") == "on" for p in r["presence"])
-            extra = {
-                "door": on["doors"] and any((st.get(d) or {}).get("state") == "on" and not self._recent_on_since(st.get(d), now, 10) for d in r.get("doors") or []),
-                "noshow": bool(r["presence"]) and now.hour >= 12 and not seen_today,
-                "sun_ahead": (self.model.sun_gain(a_id, now, gap_h, self.sun_hours) if self.sun_hours
-                              else self.model.sun_gain(a_id, now, gap_h) if sunny else 0.0) if (on["sun"] and gap_h) else 0.0,
-                "arm": arm, "cold_snap": cold_snap,
-                "floor_active": on["floor"] and r.get("floor_id") in occupied_floors,
-                "buffer": on["floor"] and on["district"] and radiators_heating and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
-                "hold_warm": drop is not None and drop < 0.5,
-                "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
-            }
-            want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
-                               on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
-                               is_summer, holiday, bool(on["people"] and people.owners_away(st, r.get("owner"))),
-                               bool(coming), level if supply.is_electric(r) else None, spread, cooling, extra)
-            if manual and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
-                    and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
-                self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little
-                self.watch.manual[a_id]["learned"] = True
-            if want["temp"] is not None and temp is not None:
-                cold_n += int(want["why"] in ("comfort", "comfort_evening", "occupied") and temp < want["temp"] - 0.5)
-            heat_n += int(heating_now)
-            if r["presence"]:
-                self.learning.see_presence(a_id, now, moving)
-            self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
-            self.learning.see_result(a_id, now, temp, want["temp"], r["cfg"]["comfort"], want["why"])
-            if not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now):
-                self.learning.see_start(a_id, now, want["why"], temp, want["temp"])  # late / early comfort starts
-            self.timelines[a_id] = plan.timeline(r, r["cfg"], now, by_day, temp, rate)
-            # Floor heating with a slow valve (a W600 keeps ~18 % open while the room is already over): when the room is
-            # more than half a degree over, the valve is turned off (or, without an off, asked 2° less) - and back once
-            # the room is down at its target.
-            # The room sensor is lost and the valve isn't in the room (floor heating): a safe setback until it's back -
-            # the valve's own reading is from somewhere else, so neither comfort nor an old number is trusted.
-            if r.get("heating") == "floor" and want["temp"] is not None and self.sensor_lost(r, now):
-                safe = float(r["cfg"].get("setback") or plan.defaults(r).get("setback") or 18.0)
-                want = {**want, "temp": min(want["temp"], safe), "why": "safe"}
-            send = want["temp"]
-            pulled = self.floor_pull.get(a_id, False)
-            rising = self._rising(a_id, now, temp)
-            if r.get("heating") == "floor" and send is not None and temp is not None and want["why"] != "safe":
-                # Off at half a degree over - or already at 0.2 over while it is still climbing (0.3°/h or more): the
-                # floor keeps giving heat for an hour after the valve closes, so waiting for +0.5 ends at +1.
-                pulled = temp > send + 0.5 or (temp > send + 0.2 and rising) or (pulled and temp > send + 0.1)
-                self.floor_pull[a_id] = pulled
-                if pulled:
-                    send = max(send - 2.0, 5.0)
-                    want = {**want, "pull": True}
-            devs, calls, same = [], [], True
-            for th in r["thermostats"]:
-                s = st.get(th["entity_id"]) or {}
-                a = dict(s.get("attributes") or {})
-                a["_state"] = s.get("state")
-                prof = th["profile"]
-                # Pulled and the valve can be turned off: off, not 2° less - some (a W600 in a cold basement) keep ~17 %
-                # open at any setpoint below the room, and warm water running through a warm room spoils the cooling.
-                off_pull = pulled and want["temp"] is not None and brands.can_turn_off(a, prof)
-                c = brands.off_calls(th["entity_id"], a, prof) if want["temp"] is None or off_pull else brands.heat_calls(th["entity_id"], a, prof, self.out_unit(send))
-                if off_pull and c and c[0].get("service") == "set_hvac_mode":
-                    # Off because the room is warm: the setpoint shown goes to what the room wants too (not an old
-                    # 22 °C) - set first, then off, so a valve that turns itself on at a new setpoint is off again.
-                    c = [{"domain": "climate", "service": "set_temperature",
-                          "data": {"entity_id": th["entity_id"], "temperature": self.out_unit(want["temp"])}}] + c
-                calls += c
-                cur_off = s.get("state") == "off"
-                cur = self.c(a.get("temperature"))
-                if off_pull:
-                    same = same and cur_off
-                elif want["temp"] is None:
-                    same = same and (cur_off or (cur is not None and cur <= (self.c(a.get("min_temp")) or 5) + 0.1))
-                else:
-                    # Another system that turns the valve off once the room is warm enough heats to the same.
-                    warm = (room_t := self.room_temp(r)) is not None and room_t >= want["temp"] - 0.3
-                    same = same and cur is not None and abs(cur - send) <= 0.5 and (not cur_off or warm)
-                devs.append({"entity_id": th["entity_id"], "name": th["name"], "brand": th["brand"], "state": s.get("state"),
-                             "setpoint": cur, "temp": self.c(a.get("current_temperature")), "action": a.get("hvac_action")})
-            self.agree["checks"] += 1
-            self.agree["same"] += int(same)
-            out[a_id] = {"want": want, "temp": temp, "devices": devs, "calls": calls, "same": same, "mode": self.mode(a_id),
-                         "heating": heating_now, "valve": valve_pct, "valve_asked": valve_asked, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
-                         "learned": self.learning.known(a_id), "hours_today": by_day[now.weekday()],
-                         "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v}}
+            try:
+                a_id = r["area_id"]
+                temp = self.room_temp(r)
+                rate, _n = self.learning.rate(a_id, r["heating"], outdoor)
+                own = (self.settings.get("rooms") or {}).get(a_id, {})
+                no_learn = bool(own.get("no_learning"))  # a room hardly used: its own hours and comfort, nothing learned
+                own_hours = bool(own.get("fixed_hours")) or no_learn
+                by_day = {d: (None if own_hours else self.learning.hours(a_id, d)) for d in range(7)}
+                moving = any((st.get(p) or {}).get("state") == "on" or self._recent_on(st.get(p), now) for p in r["presence"])
+                # Heating now: as the valve says - or, for one that never says (an Aqara E1), by its valve position or its
+                # setpoint above the room (valves.py). Learned from: how fast the room warms, and what the sun gives.
+                heating_now = valves.heating(st, r["thermostats"], temp, self.c)
+                valve_pct = valves.room_position(st, r["thermostats"])
+                # the valve was asked to heat (its own setpoint a degree over the room): only then is a closed valve stuck
+                sps = [self.c(((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")) for th in r["thermostats"]]
+                valve_asked = temp is not None and any(sp is not None and sp >= temp + 1 for sp in sps)
+                self.watch.see(r, st, now, heating_now, temp)
+                signs = on["signals"] and self.watch.someone(r, st)
+                controlled = self.mode(a_id) == "control"
+                for th in r["thermostats"]:
+                    sp = ((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")
+                    self.watch.see_setpoint(a_id, th["entity_id"], self.c(sp) if isinstance(sp, (int, float)) else None, now,
+                                            controlled and on["manual"], sensor_switched(st, th["entity_id"], now))
+                held = self.watch.manual_for(a_id, now)
+                manual = held if (on["manual"] or (held and held.get("card"))) else None  # the card's hold works without the feature
+                hours_today = by_day[now.weekday()]
+                self.model.see(a_id, now, temp, outdoor_now, heating_now, sunny, sun_up, sun_now)
+                nxt = plan.next_comfort({**plan.defaults(r), **r["cfg"]}, hours_today, now, by_day=by_day)
+                gap_h = (nxt - now).total_seconds() / 3600 if nxt else None
+                drop = self.model.drop(a_id, temp, outdoor_now, gap_h) if (temp is not None and gap_h is not None and gap_h <= 3) else None
+                today = now.date().isoformat()
+                seen_today = any(((st.get(p) or {}).get("last_changed") or "")[:10] == today or (st.get(p) or {}).get("state") == "on" for p in r["presence"])
+                extra = {
+                    "door": on["doors"] and any((st.get(d) or {}).get("state") == "on" and not self._recent_on_since(st.get(d), now, 10) for d in r.get("doors") or []),
+                    "noshow": bool(r["presence"]) and now.hour >= 12 and not seen_today,
+                    "sun_ahead": (self.model.sun_gain(a_id, now, gap_h, self.sun_hours) if self.sun_hours
+                                  else self.model.sun_gain(a_id, now, gap_h) if sunny else 0.0) if (on["sun"] and gap_h) else 0.0,
+                    "arm": arm, "cold_snap": cold_snap,
+                    "floor_active": on["floor"] and r.get("floor_id") in occupied_floors,
+                    "buffer": on["floor"] and on["district"] and radiators_heating and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
+                    "hold_warm": drop is not None and drop < 0.5,
+                    "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
+                }
+                want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
+                                   on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
+                                   is_summer, holiday, bool(on["people"] and people.owners_away(st, r.get("owner"))),
+                                   bool(coming), level if supply.is_electric(r) else None, spread, cooling, extra, by_day)
+                if manual and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
+                        and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
+                    self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little
+                    self.watch.manual[a_id]["learned"] = True
+                if want["temp"] is not None and temp is not None:
+                    cold_n += int(want["why"] in ("comfort", "comfort_evening", "occupied") and temp < want["temp"] - 0.5)
+                heat_n += int(heating_now)
+                if r["presence"]:
+                    self.learning.see_presence(a_id, now, moving)
+                self.learning.see_heating(a_id, now, heating_now, temp, want["temp"], r["heating"], outdoor)
+                self.learning.see_result(a_id, now, temp, want["temp"], r["cfg"]["comfort"], want["why"])
+                if not no_learn and not extra["noshow"] and controlled and not self.sensor_lost(r, now):
+                    self.learning.see_start(a_id, now, want["why"], temp, want["temp"])  # late / early comfort starts
+                self.timelines[a_id] = plan.timeline(r, r["cfg"], now, by_day, temp, rate)
+                # Floor heating with a slow valve (a W600 keeps ~18 % open while the room is already over): when the room is
+                # more than half a degree over, the valve is turned off (or, without an off, asked 2° less) - and back once
+                # the room is down at its target.
+                # The room sensor is lost and the valve isn't in the room (floor heating): a safe setback until it's back -
+                # the valve's own reading is from somewhere else, so neither comfort nor an old number is trusted.
+                if r.get("heating") == "floor" and want["temp"] is not None and self.sensor_lost(r, now):
+                    safe = float(r["cfg"].get("setback") or plan.defaults(r).get("setback") or 18.0)
+                    want = {**want, "temp": min(want["temp"], safe), "why": "safe"}
+                send = want["temp"]
+                if want["why"] == "safe":
+                    self.floor_pull[a_id] = False  # no room reading to judge "too warm" by: never off on an old pull
+                pulled = self.floor_pull.get(a_id, False)
+                rising = self._rising(a_id, now, temp)
+                if r.get("heating") == "floor" and send is not None and temp is not None and want["why"] != "safe":
+                    # Off at half a degree over - or already at 0.2 over while it is still climbing (0.3°/h or more): the
+                    # floor keeps giving heat for an hour after the valve closes, so waiting for +0.5 ends at +1.
+                    pulled = temp > send + 0.5 or (temp > send + 0.2 and rising) or (pulled and temp > send + 0.1)
+                    self.floor_pull[a_id] = pulled
+                    if pulled:
+                        send = max(send - 2.0, 5.0)
+                        want = {**want, "pull": True}
+                devs, calls, same = [], [], True
+                for th in r["thermostats"]:
+                    s = st.get(th["entity_id"]) or {}
+                    a = dict(s.get("attributes") or {})
+                    a["_state"] = s.get("state")
+                    prof = th["profile"]
+                    # Pulled and the valve can be turned off: off, not 2° less - some (a W600 in a cold basement) keep ~17 %
+                    # open at any setpoint below the room, and warm water running through a warm room spoils the cooling.
+                    off_pull = pulled and want["temp"] is not None and brands.can_turn_off(a, prof)
+                    c = brands.off_calls(th["entity_id"], a, prof) if want["temp"] is None or off_pull else brands.heat_calls(th["entity_id"], a, prof, self.out_unit(send))
+                    if off_pull and c and c[0].get("service") == "set_hvac_mode":
+                        # Off because the room is warm: the setpoint shown goes to what the room wants too (not an old
+                        # 22 °C) - set first, then off, so a valve that turns itself on at a new setpoint is off again.
+                        c = [{"domain": "climate", "service": "set_temperature",
+                              "data": {"entity_id": th["entity_id"], "temperature": self.out_unit(want["temp"])}}] + c
+                    calls += c
+                    cur_off = s.get("state") == "off"
+                    cur = self.c(a.get("temperature"))
+                    if off_pull:
+                        same = same and cur_off
+                    elif want["temp"] is None:
+                        same = same and (cur_off or (cur is not None and cur <= (self.c(a.get("min_temp")) or 5) + 0.1))
+                    else:
+                        # Another system that turns the valve off once the room is warm enough heats to the same.
+                        warm = (room_t := self.room_temp(r)) is not None and room_t >= want["temp"] - 0.3
+                        same = same and cur is not None and abs(cur - send) <= 0.5 and (not cur_off or warm)
+                    devs.append({"entity_id": th["entity_id"], "name": th["name"], "brand": th["brand"], "state": s.get("state"),
+                                 "setpoint": cur, "temp": self.c(a.get("current_temperature")), "action": a.get("hvac_action")})
+                self.agree["checks"] += 1
+                self.agree["same"] += int(same)
+                out[a_id] = {"want": want, "temp": temp, "devices": devs, "calls": calls, "same": same, "mode": self.mode(a_id),
+                             "heating": heating_now, "valve": valve_pct, "valve_asked": valve_asked, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
+                             "learned": self.learning.known(a_id), "hours_today": by_day[now.weekday()],
+                             "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v}}
+            except Exception:  # noqa: BLE001 - one room's odd device never stops the others
+                _LOGGER.exception("Room %s could not be worked out this minute", r.get("name"))
+                out[r["area_id"]] = {**(self.now.get(r["area_id"]) or {}), "calls": [], "error": True}  # nothing sent on a guess
         self.now = out
         self.away = away
         self.alerts.check(rooms, out, st, now, outdoor_now, getattr(self, "cooling_info", None))
