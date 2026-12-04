@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import air, alerts, brands, discover, features, hotwater, people, plan, pricefeed, sunfeed, supply, thermal, valves, ventilation
+from . import air, alerts, brands, discover, features, hotwater, people, plan, plant, pricefeed, sunfeed, supply, thermal, valves, ventilation
 from .signals import Watch
 from .control import Sender, exercise_now
 from .learning import Learning, Model, seed
@@ -63,6 +63,7 @@ ROOM_SENSOR_EVERY_MIN = 5  # the room temperature to the valve this often (it fa
 ROOM_SENSOR_FRESH_H = 12  # a room sensor that hasn't changed in this long is taken as gone
 INTERNAL_OPTIONS = ("internal", "internal_sensor", "local", "local_temperature")
 SENSOR_LOST_MIN = 15  # a room sensor gone this long: valves back on their own sensor, floor heating to a safe setback
+MIN_RUN_MIN = 10  # a heat pump stays on (or off) at least this long
 SENSOR_SWITCH_S = 180  # a valve that swapped temperature sensor this recently: its setpoint jump isn't a person
 
 
@@ -116,6 +117,9 @@ class Pilot:
         self.watchdog = watchdog.Watchdog(self.learning.s)
         self.model = Model(self.learning.s)
         self.thermal = thermal.RoomModels(self.learning.s)
+        self.plant = plant.Plant(self.learning.s)
+        self.plant_found: dict[str, Any] | None = None
+        self.plant_now: dict[str, Any] | None = None
         self.sender = Sender()
         self.forecast: list[tuple[datetime, float, str]] = []
         self.clouds: dict[int, float] = {}       # cloud cover % per hour (weather forecast)
@@ -174,6 +178,7 @@ class Pilot:
         self.all_doors = discover.all_doors(entities, self.ha.states)
         self.meter = supply.find_heat_meter(entities, devices, self.ha.states)
         self.vent = ventilation.find(entities, devices, self.ha.states)
+        self.plant_found = plant.find(entities, self.ha.states)
         self.air_rooms = air.find_air_rooms(areas, devices, entities, self.ha.states, {r["area_id"] for r in self.found})
         try:
             svc = await self.ha.command({"type": "get_services"})
@@ -332,6 +337,12 @@ class Pilot:
             if not (last and (now - last).total_seconds() < 300):  # the tank isn't written more than every five minutes
                 todo += hw["calls"]
                 self.hw_last_call = now
+        if self.plant_now and self.plant_now.get("calls"):
+            todo += self.plant_now["calls"]
+            self.plant_now["calls"] = []
+        if getattr(self, "plant_handback", None):
+            todo += self.plant.handback(self.plant_handback, self.ha.states)
+            self.plant_handback = None
         if getattr(self, "hw_handback", None):
             todo += hotwater.handback(self.hw_handback, self.ha.states, self.fahrenheit)
             self.hw_handback = None
@@ -655,6 +666,8 @@ class Pilot:
                 # the room is down at its target.
                 # The room sensor is lost and the valve isn't in the room (floor heating): a safe setback until it's back -
                 # the valve's own reading is from somewhere else, so neither comfort nor an old number is trusted.
+                if supply.is_heat_pump(r):
+                    want = self._min_run(a_id, want, now)
                 if r.get("heating") == "floor" and want["temp"] is not None and self.sensor_lost(r, now):
                     safe = float(r["cfg"].get("setback") or plan.defaults(r).get("setback") or 18.0)
                     want = {**want, "temp": min(want["temp"], safe), "why": "safe"}
@@ -713,6 +726,9 @@ class Pilot:
                 out[r["area_id"]] = {**(self.now.get(r["area_id"]) or {}), "calls": [], "error": True}  # nothing sent on a guess
         self.now = out
         self.away = away
+        self.plant.see(now, out, outdoor_now)
+        pcfg = self.plant_cfg()
+        self.plant_now = self.plant.decide(pcfg, st, now) if pcfg.get("entity") else None
         self.alerts.check(rooms, out, st, now, outdoor_now, getattr(self, "cooling_info", None))
         from . import watchdog
 
@@ -753,6 +769,16 @@ class Pilot:
         if not supply.is_electric(r):
             return None
         return level_hp if supply.is_heat_pump(r) else level
+
+    def _min_run(self, a_id: str, want: dict[str, Any], now: datetime) -> dict[str, Any]:
+        """A heat pump isn't switched on and off again within 10 minutes (each start wears the compressor and costs
+        efficiency; runs under ~6 minutes are clearly worse) - except off for an open window."""
+        hp = self.__dict__.setdefault("_hp_on", {})
+        on, prev = want["temp"] is not None, hp.get(a_id)
+        if prev and prev[0] != on and want.get("why") != "window" and (now - prev[1]).total_seconds() < MIN_RUN_MIN * 60:
+            return {**prev[2], "min_run": True}
+        hp[a_id] = (on, now if not prev or prev[0] != on else prev[1], want)
+        return want
 
     def _rising(self, a_id: str, now: datetime, temp: float | None) -> bool:
         """The room is getting warmer by 0.3° an hour or more (over the last 30-40 minutes)."""
@@ -917,6 +943,28 @@ class Pilot:
                     pass
         if "ready" in values and isinstance(values["ready"], list):
             h["ready"] = [str(t)[:5] for t in values["ready"] if re.fullmatch(r"\d{1,2}:\d{2}", str(t)[:5])][:4]
+        self.save()
+
+    def plant_cfg(self) -> dict[str, Any]:
+        """The heat source's curve: the one found (or chosen) and shadow / control."""
+        own = self.settings.get("plant") or {}
+        if own.get("entity") == "":
+            return {}  # turned off by the user
+        return {**(self.plant_found or {}), **own}
+
+    def set_plant(self, values: dict[str, Any]) -> None:
+        p = self.settings.setdefault("plant", {})
+        if values.get("mode") in ("shadow", "control"):
+            if p.get("mode") == "control" and values["mode"] == "shadow":
+                self.plant_handback = self.plant_cfg()  # the curve back where it was
+            p["mode"] = values["mode"]
+        if "entity" in values:
+            e = str(values["entity"] or "")
+            if e == "" or e.split(".")[0] in ("number", "input_number"):
+                if p.get("mode") == "control":
+                    self.plant_handback = self.plant_cfg()
+                p.update({"entity": e, "mode": "shadow"})
+                self.plant.s.pop("base", None)
         self.save()
 
     def set_ventilation(self, values: dict[str, Any]) -> None:
@@ -1096,7 +1144,7 @@ class Pilot:
                            for a in self.alerts.active],
                 "messages": self.settings.get("messages") or {}, "notify": self.notify, "alert_kinds": alerts.KINDS,
                 "watchdog_restart": bool(self.settings.get("watchdog_restart")),
-                "vent": getattr(self, "vent_now", None),
+                "vent": getattr(self, "vent_now", None), "plant": self.plant_now,
                 "hotwater": getattr(self, "hw_now", None), "hotwater_cfg": {**hotwater.DEFAULT, **(self.settings.get("hotwater") or {})},
                 "hotwater_found": hotwater.find(self.ha.states),
                 "air_rooms": [{"area_id": r["area_id"], "name": r["name"], "floor_id": r.get("floor_id"),
