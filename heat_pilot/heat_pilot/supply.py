@@ -102,8 +102,10 @@ class Cooling:
     def __init__(self, state: dict[str, Any]) -> None:
         self.s = state.setdefault("cooling", {})
         self._vol: float | None = None
+        self._last_t: float | None = None
 
-    def see(self, meter: dict[str, str] | None, states: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    def see(self, meter: dict[str, str] | None, states: dict[str, Any], now: datetime, buffer: bool = False) -> dict[str, Any] | None:
+        """buffer: floors were asked to take extra heat this minute - kept apart, to see whether it really helps."""
         if not meter:
             return None
         if self.s.get("_meter") != meter["supply"]:
@@ -115,17 +117,32 @@ class Cooling:
         sup, ret = _num(states, meter["supply"]), _num(states, meter["return"])
         if sup is None or ret is None:
             return None
-        vol = _num(states, meter.get("volume"))
-        weight = 1.0
-        if vol is not None:
-            weight = max(0.0, vol - self._vol) if self._vol is not None else 0.0
+        # One way of weighing per meter, never a mix: the water that ran (volume) if the meter counts it, else its flow
+        # over the time since the last look, else each minute alike. A minute without its reading is left out.
+        ts = now.timestamp()
+        dt_h = min(0.1, (ts - self._last_t) / 3600) if self._last_t else 0.0
+        self._last_t = ts
+        if meter.get("volume"):
+            vol = _num(states, meter.get("volume"))
+            if vol is None:
+                return {"supply": sup, "return": ret, "now": round(sup - ret, 1)}
+            weight = max(0.0, vol - self._vol) if self._vol is not None and vol - self._vol < 5 else 0.0  # (a reset or a jump: not water)
             self._vol = vol
-        elif (fl := _num(states, meter.get("flow"))) is not None:
-            weight = max(0.0, fl)
+        elif meter.get("flow"):
+            fl = _num(states, meter.get("flow"))
+            if fl is None:
+                return {"supply": sup, "return": ret, "now": round(sup - ret, 1)}
+            weight = max(0.0, fl) * dt_h
+        else:
+            weight = 1.0
         day = self.s.setdefault(now.date().isoformat(), {"w": 0.0, "wdt": 0.0, "wret": 0.0})
         day["w"] += weight
         day["wdt"] += weight * (sup - ret)
         day["wret"] += weight * ret
+        part = day.setdefault("b" if buffer else "n", [0.0, 0.0, 0])  # water, water × cooling, minutes
+        part[0] += weight
+        part[1] += weight * (sup - ret)
+        part[2] += 1
         for old in sorted(k for k in self.s if not k.startswith("_"))[:-400]:
             self.s.pop(old, None)
         return {"supply": sup, "return": ret, "now": round(sup - ret, 1)}
@@ -143,6 +160,17 @@ class Cooling:
             diff = out["year"] - need
             out["per_mwh"] = round(diff * (bonus or 0) if diff > 0 else diff * (penalty or 0), 2)  # + bonus, - penalty
         return out
+
+
+    def buffer_helps(self) -> bool | None:
+        """Does letting the floors take extra heat really cool the water better? Over the last 14 days: None until
+        10 hours of each are seen, then True only if the water came back cooler while it was done."""
+        days = sorted(k for k in self.s if not k.startswith("_"))[-14:]
+        b = [sum(x) for x in zip(*[self.s[d].get("b", [0.0, 0.0, 0]) for d in days])] if days else [0, 0, 0]
+        n = [sum(x) for x in zip(*[self.s[d].get("n", [0.0, 0.0, 0]) for d in days])] if days else [0, 0, 0]
+        if b[2] < 600 or n[2] < 600 or b[0] <= 0 or n[0] <= 0:
+            return None
+        return b[1] / b[0] > n[1] / n[0] + 0.5
 
 
 def poor_cooling(info: dict[str, Any] | None, need: float | None) -> bool:

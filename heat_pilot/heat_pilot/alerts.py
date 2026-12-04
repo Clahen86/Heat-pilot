@@ -20,6 +20,10 @@ warning is sent at most once every 12 hours, and not at night unless allowed.
 - valve_low: a room more than a degree below its target for 3 hours while its valve (one that tells its position)
   stays under 25 % open - the valve's own regulation is stuck low (a W600 crept up 0.2 % an hour for three days)
 - window_lost: a window contact that has been unavailable for an hour - an open window would go unnoticed
+- starved: a room more than a degree below its target for 2 hours, its valve wide open and the room not getting
+  warmer, while other rooms are warm - the radiator doesn't get the hot water (air in it, the system not balanced)
+- open_warm: a valve that tells its position, 30 % open or more for 2 hours while the room is a degree over its
+  target - warm water runs through for nothing (with district heating it spoils the cooling)
 """
 
 from __future__ import annotations
@@ -27,8 +31,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-KINDS = ["mold", "air", "window", "window_lost", "offline", "sensor_lost", "battery", "not_warming", "valve_low", "too_warm",
-         "not_obeying", "cooling", "monthly"]
+KINDS = ["mold", "air", "window", "window_lost", "offline", "sensor_lost", "battery", "not_warming", "valve_low", "starved",
+         "open_warm", "too_warm", "not_obeying", "cooling", "monthly"]
 VALVE_LOW = 25.0  # % open: a cold room's valve under this for 3 hours is stuck low
 REPEAT_H = 12
 TOO_WARM = 2.0  # degrees over the target ...
@@ -82,6 +86,8 @@ class Alerts:
     def check(self, rooms: list[dict[str, Any]], now_rooms: dict[str, dict[str, Any]], states: dict[str, Any], now: datetime,
               outdoor: float | None, cooling: dict[str, Any] | None) -> list[dict[str, Any]]:
         out = []
+        warm_rooms = sum(1 for n in now_rooms.values() if n.get("temp") is not None and (n.get("want") or {}).get("temp") is not None
+                         and n["temp"] >= n["want"]["temp"] - 0.3)
         for r in rooms:
             a, name = r["area_id"], r["name"]
             n = now_rooms.get(a) or {}
@@ -137,9 +143,18 @@ class Alerts:
             below = temp is not None and want is not None and temp < want - 1
             valve = n.get("valve")
             low = valve is not None and valve < VALVE_LOW and bool(n.get("valve_asked"))  # asked to heat, and doesn't
+            wide = valve is not None and valve >= 90
+            flat = n.get("slope") is not None and n["slope"] < 0.2
+            starved = self._hold(f"starved:{a}", below and wide and flat and warm_rooms >= 1, now, 120)
+            if self._hold(f"open_warm:{a}", valve is not None and valve >= 30 and temp is not None and want is not None
+                          and temp > want + 1 and not (n.get("slope") or 0) < -0.3, now, 120):
+                out.append({"kind": "open_warm", "room": name, "key": f"open_warm:{a}", "temp": round(temp, 1), "want": want,
+                            "valve": round(valve)})
             if self._hold(f"valve:{a}", below and low, now, 180):
                 out.append({"kind": "valve_low", "room": name, "key": f"valve:{a}", "temp": temp, "want": want,
                             "valve": round(valve)})
+            elif starved:
+                out.append({"kind": "starved", "room": name, "key": f"starved:{a}", "temp": temp, "want": want})
             elif self._hold(f"warm:{a}", heating and below and not low, now, 180):
                 out.append({"kind": "not_warming", "room": name, "key": f"warm:{a}", "temp": temp, "want": want})
             above = temp is not None and want is not None and temp > want + TOO_WARM and outdoor is not None and outdoor < 15
@@ -288,6 +303,14 @@ TEXT["nb"] = {"mold": "Muggfare i {room}: {hum} % fukt. Luft ut og hold rommet v
               "cooling": "Fjernvarme: avkjøling {today}° i dag – kravet er {need}°. Sjekk om radiatorer står helt åpne.",
               "monthly": "Heat Pilot i {month}: omtrent {pct} % mindre varme. Varmt i tide {ontime} % av gangene.",
               "title": "Heat Pilot"}
+
+TEXT["da"].update({"starved": '{room} får ikke varmt vand nok: ventilen står helt åben, men rummet bliver ikke varmere ({temp}° af {want}°), mens andre rum er varme. Udluft radiatoren – hjælper det ikke, mangler anlægget indregulering.', "open_warm": 'Ventilen i {room} står {valve} % åben, selv om rummet er {temp}° (skal være {want}°). Varmt vand løber igennem for ingenting – med fjernvarme ødelægger det afkølingen. Tjek ventilen.'})
+TEXT["en"].update({"starved": "{room} isn't getting enough hot water: the valve is wide open but the room isn't warming ({temp}° of {want}°) while other rooms are warm. Bleed the radiator – if that doesn't help, the system needs balancing.", "open_warm": 'The valve in {room} is {valve} % open although the room is {temp}° (should be {want}°). Hot water runs through for nothing – with district heating it spoils the cooling. Check the valve.'})
+TEXT["de"].update({"starved": '{room} bekommt nicht genug warmes Wasser: Das Ventil ist ganz offen, aber der Raum wird nicht wärmer ({temp}° von {want}°), während andere Räume warm sind. Heizkörper entlüften – hilft das nicht, braucht die Anlage einen hydraulischen Abgleich.', "open_warm": 'Das Ventil in {room} ist {valve} % offen, obwohl der Raum {temp}° hat (soll {want}°). Warmes Wasser fließt umsonst durch – bei Fernwärme verdirbt das die Auskühlung. Ventil prüfen.'})
+TEXT["fr"].update({"starved": "{room} ne reçoit pas assez d'eau chaude : la vanne est grande ouverte mais la pièce ne chauffe pas ({temp}° sur {want}°) alors que les autres sont chaudes. Purgez le radiateur – sinon l'installation doit être équilibrée.", "open_warm": "La vanne de {room} est ouverte à {valve} % alors que la pièce est à {temp}° (cible {want}°). L'eau chaude passe pour rien – avec le chauffage urbain, cela gâche le refroidissement. Vérifiez la vanne."})
+TEXT["nl"].update({"starved": '{room} krijgt niet genoeg warm water: de klep staat wijd open maar de kamer wordt niet warmer ({temp}° van {want}°) terwijl andere kamers warm zijn. Ontlucht de radiator – helpt dat niet, dan moet de installatie ingeregeld worden.', "open_warm": 'De klep in {room} staat {valve} % open terwijl de kamer {temp}° is (moet {want}° zijn). Warm water stroomt voor niets door – bij stadsverwarming bederft dat de afkoeling. Controleer de klep.'})
+TEXT["sv"].update({"starved": '{room} får inte tillräckligt med varmvatten: ventilen är helt öppen men rummet blir inte varmare ({temp}° av {want}°) medan andra rum är varma. Lufta elementet – hjälper det inte behöver systemet injusteras.', "open_warm": 'Ventilen i {room} är {valve} % öppen fast rummet är {temp}° (ska vara {want}°). Varmvatten rinner igenom i onödan – med fjärrvärme förstör det avkylningen. Kontrollera ventilen.'})
+TEXT["nb"].update({"starved": '{room} får ikke nok varmt vann: ventilen står helt åpen, men rommet blir ikke varmere ({temp}° av {want}°) mens andre rom er varme. Luft radiatoren – hjelper ikke det, må anlegget innreguleres.', "open_warm": 'Ventilen i {room} står {valve} % åpen selv om rommet er {temp}° (skal være {want}°). Varmt vann renner gjennom for ingenting – med fjernvarme ødelegger det avkjølingen. Sjekk ventilen.'})
 
 
 def text(a: dict[str, Any], lang: str) -> str:

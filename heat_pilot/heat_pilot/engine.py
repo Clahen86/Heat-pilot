@@ -500,7 +500,7 @@ class Pilot:
         self.summer_now, self.holiday_now = is_summer, holiday
         dh = self.settings.get("district") or {}
         need = float(dh.get("need", 25.0))
-        self.cooling_now = self.cooling.see(self.meter, st, now) if on["district"] else None
+        self.cooling_now = self.cooling.see(self.meter, st, now, bool(getattr(self, "_buffer_on", False))) if on["district"] else None
         self.cooling_info = self.cooling.summary(now, need, dh.get("penalty"), dh.get("bonus")) if on["district"] else None
         spread = on["district"] and supply.poor_cooling(self.cooling_info, need)
         level = level_hp = None
@@ -633,7 +633,8 @@ class Pilot:
                                   else self.model.sun_gain(a_id, now, gap_h) if sunny else 0.0) if (on["sun"] and gap_h) else 0.0,
                     "arm": arm, "cold_snap": cold_snap,
                     "floor_active": on["floor"] and r.get("floor_id") in occupied_floors,
-                    "buffer": on["floor"] and on["district"] and radiators_heating and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
+                    "buffer": on["floor"] and on["district"] and radiators_heating and self.cooling.buffer_helps() is not False
+                              and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
                     "hold_warm": drop is not None and drop < 0.5,
                     "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
                 }
@@ -720,12 +721,13 @@ class Pilot:
                              "heating": heating_now, "valve": valve_pct, "valve_asked": valve_asked, "occupied": moving or signs, "signs": signs, "rate": rate, "rate_n": _n,
                              "learned": self.learning.known(a_id), "hours_today": by_day[now.weekday()],
                              "loss": self.model.loss(a_id), "sun_gain": self.model.s["sun"].get(a_id), "extra": {k: v for k, v in extra.items() if v},
-                             "model": self.thermal.view(a_id), "ontime": self.learning.ontime(a_id)}
+                             "model": self.thermal.view(a_id), "ontime": self.learning.ontime(a_id), "slope": self._slope(a_id)}
             except Exception:  # noqa: BLE001 - one room's odd device never stops the others
                 _LOGGER.exception("Room %s could not be worked out this minute", r.get("name"))
                 out[r["area_id"]] = {**(self.now.get(r["area_id"]) or {}), "calls": [], "error": True}  # nothing sent on a guess
         self.now = out
         self.away = away
+        self._buffer_on = any((n.get("extra") or {}).get("buffer") for n in out.values())
         self.plant.see(now, out, outdoor_now)
         pcfg = self.plant_cfg()
         self.plant_now = self.plant.decide(pcfg, st, now) if pcfg.get("entity") else None
@@ -779,6 +781,13 @@ class Pilot:
             return {**prev[2], "min_run": True}
         hp[a_id] = (on, now if not prev or prev[0] != on else prev[1], want)
         return want
+
+    def _slope(self, a_id: str) -> float | None:
+        """°C an hour over the last half hour or so (from what _rising keeps) - None while too little is seen."""
+        h = (self.__dict__.get("_temps") or {}).get(a_id) or []
+        if len(h) < 2 or h[-1][0] - h[0][0] < 1500:
+            return None
+        return round((h[-1][1] - h[0][1]) / ((h[-1][0] - h[0][0]) / 3600), 2)
 
     def _rising(self, a_id: str, now: datetime, temp: float | None) -> bool:
         """The room is getting warmer by 0.3° an hour or more (over the last 30-40 minutes)."""
