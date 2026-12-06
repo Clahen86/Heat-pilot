@@ -80,3 +80,7 @@ Then open `http://<host>:8099`. (Add `-v /path/to/ha/config:/homeassistant` to h
 **Dansk:** Varme i hvert rum – finder selv rum, termostater, følere, vinduer, personer, ventilation og fjernvarme,
 lærer hvordan huset bruges, og starter altid i skygge. **Varmtvand**: beholderen varmes op, når strømmen er billig, og
 køler lidt af, når den er dyr – altid varm til badet og ugentlig legionella-opvarmning. Styring slås til rum for rum. Huset vises i 3D med vægge, vinduer, trægulv og en have, der følger årstiden, og med **Tilpas plan** flytter du rummene, så de passer til din egen plantegning – også L-formede rum.
+
+---
+
+☕ If it makes your home better, you can [buy me a coffee on Ko-fi](https://ko-fi.com/clahen86). Thank you!
