@@ -1,6 +1,6 @@
 # Heat Pilot · Varmepilot
 
-<a href="https://ko-fi.com/clahen86"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="44" alt="Buy me a coffee at ko-fi.com"></a>
+<a href="https://ko-fi.com/clahen86"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="64" alt="Buy me a coffee at ko-fi.com"></a>
 
 **Smart heating for every room in Home Assistant – found by itself, in shadow first, as easy as it gets.**
 
