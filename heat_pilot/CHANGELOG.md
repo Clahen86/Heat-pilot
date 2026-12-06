@@ -1,5 +1,7 @@
 # Changelog – Heat Pilot
 
+☕ Like it? [Buy me a coffee on Ko-fi](https://ko-fi.com/clahen86) – thank you!
+
 Newest first. Each version lists what changed since the one before.
 
 ## 0.36.0 – 2026-12-04

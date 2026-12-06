@@ -1,5 +1,7 @@
 # Heat Pilot · Varmepilot
 
+<a href="https://ko-fi.com/clahen86"><img src="https://storage.ko-fi.com/cdn/kofi3.png?v=6" height="44" alt="Buy me a coffee at ko-fi.com"></a>
+
 **Smart heating for every room in Home Assistant – found by itself, in shadow first, as easy as it gets.**
 
 <p align="center"><img src="docs/now_dark.png" width="260" alt="Now"> <img src="docs/now_light.png" width="260" alt="Light theme"> <img src="docs/christmas.png" width="260" alt="At Christmas"></p>
@@ -81,6 +83,3 @@ Then open `http://<host>:8099`. (Add `-v /path/to/ha/config:/homeassistant` to h
 lærer hvordan huset bruges, og starter altid i skygge. **Varmtvand**: beholderen varmes op, når strømmen er billig, og
 køler lidt af, når den er dyr – altid varm til badet og ugentlig legionella-opvarmning. Styring slås til rum for rum. Huset vises i 3D med vægge, vinduer, trægulv og en have, der følger årstiden, og med **Tilpas plan** flytter du rummene, så de passer til din egen plantegning – også L-formede rum.
 
----
-
-☕ If it makes your home better, you can [buy me a coffee on Ko-fi](https://ko-fi.com/clahen86). Thank you!
