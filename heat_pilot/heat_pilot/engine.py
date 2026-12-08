@@ -599,6 +599,8 @@ class Pilot:
                 no_learn = bool(own.get("no_learning"))  # a room hardly used: its own hours and comfort, nothing learned
                 own_hours = bool(own.get("fixed_hours")) or no_learn
                 by_day = {d: (None if own_hours else self.learning.hours(a_id, d)) for d in range(7)}
+                if plan.floor_min(r, {**plan.defaults(r), **r["cfg"]}) is not None:
+                    by_day = {d: plan.fill_gaps(h) for d, h in by_day.items()}  # a slow floor: short breaks stay warm
                 moving = any((st.get(p) or {}).get("state") == "on" or self._recent_on(st.get(p), now) for p in r["presence"])
                 # Heating now: as the valve says - or, for one that never says (an Aqara E1), by its valve position or its
                 # setpoint above the room (valves.py). Learned from: how fast the room warms, and what the sun gives.
@@ -644,11 +646,17 @@ class Pilot:
                               and supply.poor_cooling(getattr(self, "cooling_info", None), float((self.settings.get("district") or {}).get("need", 25.0))),
                     "hold_warm": drop is not None and drop < 0.5,
                     "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
+                    "preheat_for": (self.__dict__.setdefault("_preheat_for", {})).get(a_id),
                 }
                 want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
                                    on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
                                    is_summer, holiday, bool(on["people"] and people.owners_away(st, r.get("owner"))),
                                    bool(coming), self.room_level(r, level, level_hp), spread, cooling, extra, by_day)
+                pf = self.__dict__.setdefault("_preheat_for", {})
+                if want["why"] in ("preheat", "spread") and nxt:
+                    pf[a_id] = nxt.isoformat()  # begun: a water floor carries the warm-up on until then (plan.target)
+                elif nxt is None or (pf.get(a_id) and now >= datetime.fromisoformat(pf[a_id])):
+                    pf.pop(a_id, None)
                 if manual and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
                         and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
                     self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little

@@ -29,6 +29,22 @@ SUN_TRUST = 0.7  # of the sun forecast before a comfort time, this share is coun
 FLOOR_DROP = 2.0  # water floor heating is slow (a concrete floor takes hours): never more than this below comfort
 
 
+FLOOR_GAP_H = 3  # water floor heating: a break in the used hours this short stays warm (the floor can't follow it)
+
+
+def fill_gaps(hours: list[int] | None, max_gap: int = FLOOR_GAP_H) -> list[int] | None:
+    """The used hours with short breaks filled: 7-8 and 11-12 used, 9-10 empty -> 7-12. For a water floor heating
+    only - a concrete floor takes hours to cool and warm, so dropping back for an hour or two only makes the plan jump."""
+    if not hours:
+        return hours
+    hs = sorted(set(hours))
+    out = set(hs)
+    for a, b in zip(hs, hs[1:]):
+        if 1 < b - a <= max_gap + 1:
+            out.update(range(a + 1, b))
+    return sorted(out)
+
+
 def floor_min(room: dict[str, Any], c: dict[str, Any]) -> float | None:
     """The lowest a water floor heating goes - None for radiators and electric floor heating (fast: set back freely)."""
     if room.get("heating") != "floor" or room.get("floor_kind") == "electric":
@@ -172,7 +188,11 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
                 lead = lead_for(goal - temp - SUN_TRUST * sun_ahead)
                 if sun_ahead >= max(0.3, goal - temp):
                     sun = True  # the sun will do it all before the room is used
-                if now >= nxt - timedelta(minutes=lead) and goal > t:
+                # Water floor heating: once the warm-up for this comfort has begun it carries on until then. Worked out
+                # anew each quarter, the room warming made the start look later, the plan dropped back, the room cooled
+                # and it started again - the plan jumped up and down, and a floor that slow never followed anyway.
+                latched = floor_min(room, c) is not None and x.get("preheat_for") == nxt.isoformat()
+                if (now >= nxt - timedelta(minutes=lead) or latched) and goal > t:
                     if sun:
                         why = "sun"  # the sun warms it now (or will do it all): no heating for it
                     elif gentle:
@@ -236,6 +256,7 @@ def forecast(room: dict[str, Any], cfg: dict[str, Any], now: datetime, by_day: d
     what is asked, and cools by its learned heat loss when less is asked - so tomorrow morning's start is worked out
     from how cool the room will be by then, not from how warm it is now."""
     x0 = {k: v for k, v in (extra or {}).items() if k in ("lead_extra", "arm", "cold_snap", "buffer")}
+    pre_for = (extra or {}).get("preheat_for")  # a warm-up already begun (water floor heating carries it on)
     u0 = _quarter_utc(now)
     T, out = temp, []
     k = loss if loss else 0.05
@@ -244,12 +265,16 @@ def forecast(room: dict[str, Any], cfg: dict[str, Any], now: datetime, by_day: d
         t = u.astimezone(now.tzinfo) if now.tzinfo else u
         nxt = next_comfort({**defaults(room), **(cfg or {})}, by_day.get(t.weekday()), t, by_day=by_day)
         gap = (nxt - t).total_seconds() / 3600 if nxt else 0.0
-        x = {**x0, "sun_ahead": sun_at(t, gap) if (sun_at and gap) else 0.0}
+        x = {**x0, "sun_ahead": sun_at(t, gap) if (sun_at and gap) else 0.0, "preheat_for": pre_for}
         held = manual if manual and manual.get("until") and t < manual["until"] else None
         w = target(room, cfg, {}, t, False, held, by_day.get(t.weekday()), T, rate,
                    price=price_at(t) if price_at else None, extra=x, by_day=by_day)
         out.append({"t": t.isoformat(), "temp": w["temp"], "why": "comfort" if w["why"] == "comfort_evening" else w["why"],
                     "room": None if T is None else round(T, 1)})
+        if w["why"] in ("preheat", "spread") and nxt:
+            pre_for = nxt.isoformat()
+        elif nxt is None or (pre_for and t >= datetime.fromisoformat(pre_for)):
+            pre_for = None
         if T is not None and w["temp"] is not None:  # the room a quarter on
             if w["temp"] > T:
                 T = min(w["temp"], T + 15.0 / (rate or 12.0))

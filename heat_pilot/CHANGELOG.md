@@ -6,6 +6,9 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.36.1 – 2026-12-08
+- Water floor heating: the plan no longer jumps up and down. A warm-up once begun carries on until comfort, and short breaks (up to 3 hours) between used hours stay warm - the floor can't follow them anyway. Radiators and electric floors are unchanged
+
 ## 0.36.0 – 2026-12-04
 - Each room learns its own heat model: how fast it warms, cools and gets sun. The room page shows how well it forecasts and how often the room was warm on time. Once it forecasts well (after about 5 days) it decides when to start heating
 - Slow floors stop early by as much as they keep rising after the heat is off, so rooms no longer overshoot
