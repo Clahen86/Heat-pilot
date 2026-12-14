@@ -6,6 +6,9 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.37.1 – 2026-12-14
+- A new icon and logo: a flame in a house
+
 ## 0.37.0 – 2026-12-14
 - A thermostat for every room in Home Assistant (climate entities from the Varmepilot integration): the usual thermostat cards, automations, Assist ("set the living room to 22") and Google/Apple Home. A temperature set there holds until the plan's next change; auto goes back to the plan; the boost preset warms for an hour
 - Holds can last "until the plan's next change" or "until resumed" (heat_pilot.set_temperature with until)
