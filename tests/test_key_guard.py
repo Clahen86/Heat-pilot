@@ -31,3 +31,13 @@ def test_needs_the_key():
 
 def test_open_as_an_add_on():
     assert _call(None, "/api/status").text == "page"
+
+
+def test_big_answers_compressed():
+    from heat_pilot.web import gzip_big
+
+    async def big(_r):
+        return web.json_response({"x": "a" * 10000})
+
+    req = make_mocked_request("GET", "/api/status", headers={"Accept-Encoding": "gzip"})
+    assert asyncio.run(gzip_big(req, big))._compression

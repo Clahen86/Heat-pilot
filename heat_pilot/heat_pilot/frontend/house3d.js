@@ -149,14 +149,23 @@ export function mount(el, ctx) {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.maxPolarAngle = THREE.MathUtils.degToRad(80); controls.minDistance = 6; controls.maxDistance = 60;
   let anims = [], raf = 0, last = 0;
+  // Only while it is on the screen: scrolled out of sight, a room's page open over it, or something being typed, it
+  // rests (a slow phone keeps up with the typing) - and goes on where it was
+  let onScreen = true;
+  const busy = () => !!document.querySelector("#sheet.open") || !!document.activeElement?.matches?.("input,textarea,select");
   const loop = (t) => {  // falling snow and rain, fireworks, a flickering fire: about 30 frames a second, only while seen
     raf = 0;
-    if (!anims.length || document.hidden || !wrap.isConnected) return;
+    if (!anims.length || document.hidden || !wrap.isConnected || !onScreen) return;
+    if (busy()) { last = 0; raf = setTimeout(() => { raf = 0; animate(); }, 500); return; }
+    if (!last) last = t;
     if (t - last > 32) { const dt = Math.min(0.1, (t - last) / 1000); last = t; anims.forEach((f) => f(dt, t / 1000)); draw(); }
     raf = requestAnimationFrame(loop);
   };
   const animate = () => { if (anims.length && !raf) raf = requestAnimationFrame(loop); };
   document.addEventListener("visibilitychange", animate);
+  if (typeof IntersectionObserver === "function") {
+    new IntersectionObserver((list) => { onScreen = list.some((e) => e.isIntersecting); if (onScreen) animate(); }).observe(wrap);
+  }
   let scene, composer, bloom, labels = [], state = { ctx, sig: "", editing: false, ops: null, picked: null, kind: "door" }, walls = null, center = [0, 0];
   const W = () => wrap.clientWidth || 360, H = () => Math.round(W() / (ctx.aspect || 1.2));
 

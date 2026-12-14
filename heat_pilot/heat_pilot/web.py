@@ -76,6 +76,20 @@ def key_guard(key: str | None):
     return guard
 
 
+@web.middleware
+async def gzip_big(request: web.Request, handler):
+    """The bigger answers (the page, the 3D library, the status every half minute) sent compressed when the browser
+    takes it - about a fifth of the size over a phone's line. The same content."""
+    resp = await handler(request)
+    try:
+        if isinstance(resp, web.Response) and not resp.prepared and resp.body is not None and len(resp.body) > 4096 \
+                and "gzip" in request.headers.get("Accept-Encoding", "") and not resp.headers.get("Content-Encoding"):
+            resp.enable_compression()
+    except Exception:  # noqa: BLE001 - sent as it is
+        pass
+    return resp
+
+
 def make_app(pilot) -> web.Application:
     async def index(req: web.Request) -> web.Response:
         """The page, in Home Assistant's own language (not the browser's) - or ?lang=de to see another."""
@@ -375,7 +389,7 @@ def make_app(pilot) -> web.Application:
         return web.Response(text=(FRONTEND / "support.js").read_text(), content_type="application/javascript",
                             headers={"Cache-Control": "no-cache"})
 
-    app = web.Application(middlewares=[key_guard(api_key(pilot))])
+    app = web.Application(middlewares=[key_guard(api_key(pilot)), gzip_big])
     app.router.add_get("/", index)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/room", room)

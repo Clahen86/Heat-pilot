@@ -6,6 +6,10 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.37.2 – 2026-12-14
+- Smoother on slower phones, looking the same: the 3D house's snow, rain and fire rest while the house is out of sight, a room's page is open over it or something is being typed – and go on where they were
+- Lighter: the page, the 3D library and the status are sent compressed when the browser takes it (about a fifth of the size)
+
 ## 0.37.1 – 2026-12-14
 - A new icon and logo: a flame in a house
 
