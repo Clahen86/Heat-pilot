@@ -77,3 +77,13 @@ def test_comfort_start_followed_by_its_own_time(tmp_path):
         temp = 19.0 if i < 30 else 21.0
         lr.see_arrival("r", now, at2 if i < 0 else at2 + timedelta(minutes=15), 21.0, temp, i >= 0, True, True)
     assert lr.ontime("r")["pct"] < 60 and lr.lead_extra("r") > -6 + 0.3 * 30 - 1
+
+
+def test_not_used_when_the_room_is_already_warmer_than_its_top():
+    # A floor-heated bathroom at 21.8 °C, the model's top about 21 °C: "hardly gets there" made the warm-up 1895 min
+    # per degree and it preheated all night - the model isn't used then, the learned minutes per degree are
+    m = RoomModels({})
+    simulate(m)
+    top = 2.0 + m.s["r"]["th"][1] / m.s["r"]["th"][0]
+    assert m.minutes_to("r", top + 0.5, top + 0.7, 2.0) is None
+    assert m.minutes_to("r", 18.0, 21.0, 2.0) is not None

@@ -162,6 +162,11 @@ class RoomModels:
             return None
         a, b, _c = self.s[room]["th"]
         top = outdoor + b / a  # where the room would end with the heating on for ever
+        if temp >= top - 0.2:
+            # The room is already warmer than the model says it could ever get: the model is wrong here (a floor that
+            # keeps giving heat it doesn't see) - not used, the learned minutes per degree are (a bathroom preheated
+            # all night: 0.2 °C short read as "hardly gets there", 1895 min per degree)
+            return None
         if goal >= top - 0.2:
             return MAX_LEAD_H * 60  # it hardly gets there: as early as it may
         hours = -math.log((top - goal) / (top - temp)) / a

@@ -6,6 +6,9 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.36.2 – 2026-12-14
+- A room already warmer than its heat model says it can get (a floor-heated bathroom) no longer preheats all night: the model isn't used then, the learned minutes per degree are - and only from 0.5 °C short, so the last few tenths no longer make the warm-up look endless
+
 ## 0.36.1 – 2026-12-08
 - Water floor heating: the plan no longer jumps up and down. A warm-up once begun carries on until comfort, and short breaks (up to 3 hours) between used hours stay warm - the floor can't follow them anyway. Radiators and electric floors are unchanged
 

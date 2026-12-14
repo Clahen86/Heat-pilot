@@ -627,7 +627,8 @@ class Pilot:
                 cfg_full = {**plan.defaults(r), **r["cfg"]}
                 nxt = plan.next_comfort(cfg_full, hours_today, now, by_day=by_day)
                 goal = plan.comfort_temp(cfg_full, by_day.get(nxt.weekday()), nxt) if nxt else None
-                if nxt and temp is not None and goal is not None and goal > temp + 0.1:
+                # (from 0.5 °C short: a few tenths over the model's slow last stretch made minutes per degree huge)
+                if nxt and temp is not None and goal is not None and goal > temp + 0.5:
                     mins = self.thermal.minutes_to(a_id, temp, goal, outdoor_now)
                     if mins is not None:
                         rate = mins / (goal - temp)  # the room's own heat model, once it forecasts well: minutes per degree from here
