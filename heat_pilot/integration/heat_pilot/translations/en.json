@@ -5,7 +5,8 @@
         "title": "Varmepilot",
         "description": "The Heat Pilot app's address",
         "data": {
-          "url": "Address"
+          "url": "Address",
+          "token": "Key (Docker: from the app's log)"
         }
       },
       "confirm": {
@@ -54,6 +55,10 @@
         "minutes": {
           "name": "Minutes",
           "description": "How long"
+        },
+        "until": {
+          "name": "Until",
+          "description": "\"next\": until the plan next changes, \"resume\": until resumed, else the minutes"
         }
       }
     },

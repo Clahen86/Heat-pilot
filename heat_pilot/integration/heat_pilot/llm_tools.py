@@ -34,14 +34,14 @@ WHY = {"comfort": "comfort time", "eco": "saving (nobody there / night)", "prehe
 
 
 async def _status(hass: HomeAssistant) -> dict[str, Any] | None:
-    from . import DOMAIN
+    from . import DOMAIN, headers
 
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
         return None
     url = entries[0].data["url"].rstrip("/")
     try:
-        async with async_get_clientsession(hass).get(f"{url}/api/status", timeout=aiohttp.ClientTimeout(total=10)) as r:
+        async with async_get_clientsession(hass).get(f"{url}/api/status", headers=headers(entries[0]), timeout=aiohttp.ClientTimeout(total=10)) as r:
             r.raise_for_status()
             return await r.json()
     except (aiohttp.ClientError, TimeoutError, ValueError):  # ValueError: a cut-off answer that isn't JSON

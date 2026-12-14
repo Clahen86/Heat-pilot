@@ -63,22 +63,37 @@ class Plant:
         """Once a minute: the rooms that wanted comfort - cold with the valve wide open, and how far the valves were open."""
         day = now.date().isoformat()
         d = self.s.setdefault("days", {}).setdefault(day, {"cold": 0, "cool": 0, "valves": [], "warm_n": 0, "out": [0.0, 0]})
+        minute = now.strftime("%H:%M")
+        if d.get("last_min") == minute:
+            return  # once a minute: a page that works it out again in between doesn't count twice
+        d["last_min"] = minute
         if outdoor is not None:
             d["out"][0] += outdoor
             d["out"][1] += 1
+        # Counted in minutes of the clock, not room-minutes: three cold rooms for ten minutes are ten cold minutes, not
+        # thirty - the curve is only raised on half an hour that really was cold (stronger evidence before a change)
+        cold = cool = warm = False
         for n in rooms.values():
+            if any(dv.get("brand") == "Relay" for dv in n.get("devices") or []):
+                continue  # an electric heater on a switch has nothing to do with the water's curve
             w, temp = n.get("want") or {}, n.get("temp")
             if w.get("temp") is None or temp is None or w.get("why") not in ("comfort", "comfort_evening", "occupied", "cheap", "dear", "floor"):
                 continue
             v = n.get("valve")
             if temp < w["temp"] - 0.5 and ((v is not None and v >= WIDE) or (v is None and n.get("heating"))):
-                d["cold"] += 1
+                cold = True
             elif temp < w["temp"] - 0.3:
-                d["cool"] = d.get("cool", 0) + 1  # short of its target (valve not wide): no sign the water is too warm
+                cool = True  # short of its target (valve not wide): no sign the water is too warm
             else:
-                d["warm_n"] += 1
+                warm = True
             if v is not None and now.minute % 5 == 0:
                 d["valves"] = (d["valves"] + [round(v)])[-400:]
+        if cold:
+            d["cold"] += 1
+        elif cool:
+            d["cool"] = d.get("cool", 0) + 1
+        elif warm:
+            d["warm_n"] += 1
         for old in sorted(self.s["days"])[:-3]:
             self.s["days"].pop(old, None)
 

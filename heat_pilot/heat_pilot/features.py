@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 # key: (what it needs, on by default)
-FEATURES = ["signals", "shower", "sun", "weather", "door", "manual", "people", "holiday", "summer", "district", "price", "ventilation", "strategy", "floor", "doors"]
+FEATURES = ["signals", "shower", "sun", "weather", "door", "manual", "learn_comfort", "people", "holiday", "summer", "district", "price", "ventilation", "strategy", "floor", "doors"]
 
 
 def found(rooms: list[dict[str, Any]], states: dict[str, Any], doors: list[str], persons: list[str] | None = None,
@@ -20,6 +20,7 @@ def found(rooms: list[dict[str, Any]], states: dict[str, Any], doors: list[str],
         "weather": any(e.startswith("weather.") for e in states),
         "door": bool(doors) and any(r.get("presence") for r in rooms),
         "manual": any(r.get("thermostats") for r in rooms),
+        "learn_comfort": any(r.get("thermostats") for r in rooms),
         "people": bool(persons),
         "holiday": bool(persons) or any(e.startswith("calendar.") for e in states),
         "summer": any(e.startswith("weather.") for e in states),
@@ -34,7 +35,12 @@ def found(rooms: list[dict[str, Any]], states: dict[str, Any], doors: list[str],
 
 def active(settings: dict[str, Any], have: dict[str, bool]) -> dict[str, bool]:
     chosen = settings.get("features") or {}
-    return {k: bool(have.get(k)) and chosen.get(k, True) is not False for k in FEATURES}
+    return {k: bool(have.get(k)) and chosen.get(k, k not in OFF_BY_DEFAULT) is not False and (k not in OFF_BY_DEFAULT or chosen.get(k) is True)
+            for k in FEATURES}
+
+
+# Off until the owner turns them on: the room's comfort moved by people turning the thermostats (#hp-first)
+OFF_BY_DEFAULT = {"learn_comfort"}
 
 
 # What can be adjusted, and the easy choices for it: key -> (module, constant, default, choices, unit, feature or None).

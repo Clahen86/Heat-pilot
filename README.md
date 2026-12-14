@@ -41,6 +41,29 @@ district heating meter by itself, learns how your home is used, and shows what i
 - **7 languages** (English, Danish, German, French, Dutch, Swedish, Norwegian), **°C and °F**.
 - **Ask your AI in your own words** – "is it cold in Lilly's room?", "when will the living room be warm?". The Varmepilot integration gives Home Assistant's AI assistants a tool to look the heating up. Turn on **Varmepilot** once in the assistant's settings. Only reads.
 
+## In Home Assistant
+
+- **A thermostat for every room** (`climate.varmepilot_<room>`): use it in the usual thermostat cards, automations,
+  Assist ("set the living room to 22") and Google/Apple Home. A temperature set there holds until the plan's next
+  change; *auto* goes back to the plan; the *boost* preset warms the room for an hour.
+- **Services** `heat_pilot.boost`, `heat_pilot.set_temperature` (with `until: next` or `until: resume`) and
+  `heat_pilot.resume` – kept apart from turning by hand, so nothing is learned from them.
+
+## Your own week
+
+The hours are learned, but each room can have its own **week plan** too: tap the hours the room should be warm,
+copy Monday to all days or another room's week – or let the room follow a Home Assistant **Schedule** helper. Days
+you don't plan keep what was learned.
+
+## Boilers, heat pumps and heaters on a switch
+
+- **Boiler / heat pump on demand**: one switch (or the boiler's own thermostat) turned on while any room needs heat
+  and off when none does – never shorter than 6 minutes, so it doesn't cycle. Turned back on when you stop control.
+- **A heater on a switch** (a panel heater on a smart plug, a relay) in a room with a temperature sensor: Heat Pilot is
+  its thermostat – on below the target, off above it, never clicking.
+- **No window sensor?** A room whose temperature falls fast (1 °C in 10 minutes) is taken as an open window and
+  isn't heated for 20 minutes.
+
 ## Thermostats
 
 Everything that is a `climate` entity works. The quirks of the common brands are built in, from their integrations'
@@ -50,6 +73,28 @@ schedules, request limits, manual setpoints that expire), **Homematic IP**, **FR
 **evohome**, **Viessmann**, heat pumps (Daikin, MELCloud, Panasonic, NIBE …) and helpers like Better Thermostat.
 Climate groups are skipped (their thermostats are driven directly). A thermostat without a room becomes a room of
 its own.
+
+### What each thermostat can do
+
+| Thermostat | Room sensor fed to it | Off | Notes |
+|---|---|---|---|
+| Aqara E1 | ✓ (external sensor) | ✓ | "away" means frost – kept on "manual" |
+| Aqara W600 (floor) | ✓ (external sensor) | ✓ | own schedule turned off |
+| SONOFF TRVZB | ✓ (external sensor) | ✓ | old and new Zigbee2MQTT names |
+| Danfoss Ally | ✓ (room sensor) | lowest setpoint | own schedule turned off |
+| Bosch BTH-RA | ✓ (remote temperature) | lowest setpoint | own schedule turned off |
+| Tuya valves (TS0601, TV02, ME167, BRT-100) | offset | ✓ | "heat" doesn't regulate – auto + manual |
+| Eurotronic Spirit, POPP | offset | ✓ | |
+| tado°, Netatmo, ecobee, evohome, Honeywell | offset | ✓ | cloud: few writes, manual holds renewed |
+| Homematic IP, FRITZ!DECT | offset | ✓ | own schedule overridden |
+| Google Nest | offset | ✓ | no setpoint in eco |
+| Viessmann | – | ✓ | the heating circuit – the whole house |
+| Heat pumps (Daikin, MELCloud, Panasonic, NIBE …) | – | ✓ | follow the electricity price |
+| Better Thermostat, Versatile Thermostat, Generic thermostat | their own | ✓ | driven as one thermostat |
+| A heater on a switch | Heat Pilot is the thermostat | ✓ | needs a temperature sensor in the room |
+
+"Offset": the valve has no input for a room sensor, so its setpoint is moved by the difference between the valve and
+the room.
 
 ### Help and answers
 
@@ -68,7 +113,9 @@ docker run -d --name heat-pilot -p 8099:8099 -v heat-pilot:/data \
   -e HA_URL=http://homeassistant.local:8123 -e HA_TOKEN=<long-lived access token> heat-pilot
 ```
 
-Then open `http://<host>:8099`. (Add `-v /path/to/ha/config:/homeassistant` to have the dashboard card installed.)
+Then open `http://<host>:8099`. The first start writes a **key** to the log – the page asks for it once (or set your own
+with `-e HP_KEY=…`), and the Varmepilot integration takes it when you add it. (Add `-v /path/to/ha/config:/homeassistant`
+to have the dashboard card installed.)
 
 ## Tips
 

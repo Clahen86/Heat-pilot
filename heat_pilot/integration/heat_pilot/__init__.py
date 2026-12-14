@@ -4,6 +4,7 @@ heat_pilot.boost        - a room warmer for a while (60 min)
 heat_pilot.set_temperature - a temperature, or a step up/down from now, for a while
 heat_pilot.resume       - back to the plan now
 heat_pilot.ventilation  - the ventilation: boost for a while, low while away, or back to auto
+And one thermostat (climate entity) per room, for the usual cards, automations and Assist (climate.py).
 Kept apart from turning a thermostat by hand, so Heat Pilot never learns from them.
 """
 
@@ -28,12 +29,19 @@ SCHEMAS = {
     "boost": vol.Schema({AREA: cv.string, vol.Optional("minutes", default=60): vol.All(vol.Coerce(float), vol.Range(min=5, max=720))}),
     "set_temperature": vol.Schema({AREA: cv.string, vol.Exclusive("temperature", "how"): vol.Coerce(float),
                                    vol.Exclusive("step", "how"): vol.Coerce(float),
-                                   vol.Optional("minutes", default=60): vol.All(vol.Coerce(float), vol.Range(min=5, max=720))}),
+                                   vol.Optional("minutes", default=60): vol.All(vol.Coerce(float), vol.Range(min=5, max=720)),
+                                   vol.Optional("until"): vol.In(["minutes", "next", "resume"])}),
     "resume": vol.Schema({AREA: cv.string}),
     "ventilation": vol.Schema({vol.Required("action"): vol.In(["boost", "away", "auto"]),
                                vol.Optional("minutes"): vol.All(vol.Coerce(float), vol.Range(min=5, max=1440))}),
 }
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+PLATFORMS = ["climate"]
+
+
+def headers(entry: ConfigEntry) -> dict[str, str]:
+    """The app's key, when it asks for one (Docker reachable from the network): sent with every call."""
+    return {"Authorization": f"Bearer {entry.data['token']}"} if entry.data.get("token") else {}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -44,7 +52,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         body = dict(service.data)
         if service.service == "ventilation":
             try:
-                async with session.post(f"{url}/api/ventilation", json={"hold": body["action"], "minutes": body.get("minutes")},
+                async with session.post(f"{url}/api/ventilation", json={"hold": body["action"], "minutes": body.get("minutes")}, headers=headers(entry),
                                         timeout=aiohttp.ClientTimeout(total=20)) as r:
                     r.raise_for_status()
             except (aiohttp.ClientError, TimeoutError) as err:
@@ -55,7 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         elif service.service == "resume":
             body["resume"] = True
         try:
-            async with session.post(f"{url}/api/hold", json=body, timeout=aiohttp.ClientTimeout(total=20)) as r:
+            async with session.post(f"{url}/api/hold", json=body, headers=headers(entry), timeout=aiohttp.ClientTimeout(total=20)) as r:
                 if r.status == 404:
                     raise HomeAssistantError(f"Varmepilot doesn't know the room {body.get('area_id')}")
                 r.raise_for_status()
@@ -68,10 +76,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if undo := llm_tools.register(hass):  # the tools your AI may look the heating up with (turned on in the AI's settings)
         entry.async_on_unload(undo)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     for name in SCHEMAS:
         hass.services.async_remove(DOMAIN, name)
     return True

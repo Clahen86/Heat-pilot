@@ -75,7 +75,7 @@ def test_sun_delays_preheat():
 
 def test_features_hidden_when_missing_and_can_be_turned_off():
     have = features.found([{"kind": "living", "thermostats": [1], "presence": []}], {}, [])
-    assert have == {"signals": False, "shower": False, "sun": False, "weather": False, "door": False, "manual": True,
+    assert have == {"signals": False, "shower": False, "sun": False, "weather": False, "door": False, "manual": True, "learn_comfort": True,
                     "people": False, "holiday": False, "summer": False, "district": False, "price": False, "ventilation": False, "strategy": True, "floor": False, "doors": False}
     on = features.active({"features": {"manual": False}}, have)
     assert not on["manual"]
@@ -211,3 +211,25 @@ def test_a_valve_falling_back_to_its_old_setpoint_is_not_by_hand():
     w.see_setpoint("stue", "climate.c", 22.0, T0 + timedelta(minutes=6), True)
     w.see_setpoint("stue", "climate.c", 17.0, T0 + timedelta(minutes=30), True)  # long after: a person
     assert w.manual_for("stue", T0 + timedelta(minutes=30))["temp"] == 17.0
+
+
+def test_renamed_valve_parts_found_by_its_device_and_unit():
+    from types import SimpleNamespace
+
+    from heat_pilot.engine import Pilot
+
+    p = Pilot.__new__(Pilot)
+    now = T0
+    p.ha = SimpleNamespace(states={
+        "sensor.room": {"state": "68.0", "last_updated": (now - timedelta(hours=1)).isoformat(), "attributes": {"unit_of_measurement": "°F"}},
+        "number.bathroom_heat_ext_temp_external_temperature_input": {"state": "19", "attributes": {"unit_of_measurement": "°C", "min": 0, "max": 55, "step": 0.1}},
+        "select.bathroom_heat_ext_temp_sensor": {"state": "external", "attributes": {"options": ["internal", "external"]}},
+    })
+    p.reg_entities = {"climate.v": {"device_id": "d1"},
+                      "number.bathroom_heat_ext_temp_external_temperature_input": {"device_id": "d1"},
+                      "select.bathroom_heat_ext_temp_sensor": {"device_id": "d1"}}
+    r = {"temp_sensor": "sensor.room", "thermostats": [{"entity_id": "climate.v",
+         "profile": {"room_sensor": ("external_temperature_input", "sensor", "external")}}]}
+    calls = p.room_sensor_calls(r, now)
+    assert {"domain": "number", "service": "set_value",
+            "data": {"entity_id": "number.bathroom_heat_ext_temp_external_temperature_input", "value": 20.0}} in calls

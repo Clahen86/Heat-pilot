@@ -138,6 +138,8 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
         m = _minutes_open(states, w, now)
         if m is not None and m >= WINDOW_MIN:
             return {"temp": None, "why": "window", "entity": w}
+    if x.get("window_drop"):
+        return {"temp": None, "why": "window", "entity": "temperature_drop"}  # no window sensor: the room fell fast
     if summer:
         return {"temp": None, "why": "summer"}
     if cooling and not shower:
@@ -191,7 +193,10 @@ def target(room: dict[str, Any], cfg: dict[str, Any], states: dict[str, Any], no
                 # Water floor heating: once the warm-up for this comfort has begun it carries on until then. Worked out
                 # anew each quarter, the room warming made the start look later, the plan dropped back, the room cooled
                 # and it started again - the plan jumped up and down, and a floor that slow never followed anyway.
-                latched = floor_min(room, c) is not None and x.get("preheat_for") == nxt.isoformat()
+                # Once begun, a warm-up carries on until comfort - for radiators too: worked out anew each minute, the
+                # room warming a little made the start look later, it dropped back and started again (a study's valve
+                # went 18 → 20 → 18 every few minutes before 8 o'clock and the room was never warm)
+                latched = x.get("preheat_for") == nxt.isoformat()
                 if (now >= nxt - timedelta(minutes=lead) or latched) and goal > t:
                     if sun:
                         why = "sun"  # the sun warms it now (or will do it all): no heating for it

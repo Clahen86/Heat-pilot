@@ -5,7 +5,8 @@
         "title": "Varmepilot",
         "description": "Varmepilot-appens adresse",
         "data": {
-          "url": "Adresse"
+          "url": "Adresse",
+          "token": "Nøgle (Docker: fra appens log)"
         }
       },
       "confirm": {
@@ -54,6 +55,10 @@
         "minutes": {
           "name": "Minutter",
           "description": "Hvor længe"
+        },
+        "until": {
+          "name": "Indtil",
+          "description": "\"next\": til planen skifter næste gang, \"resume\": til der trykkes genoptag, ellers minutterne"
         }
       }
     },

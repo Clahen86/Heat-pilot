@@ -46,7 +46,9 @@ class Sender:
                 except (TypeError, ValueError):
                     pass
             last = self.last.get(e)
-            gap = max(gaps.get(e, 1.0), RETRY_MIN if last else 0)
+            # A stop (off, or a setpoint a degree or more lower - a window opened, everyone left) doesn't wait behind a
+            # routine write's retry pause: only the brand's own pace (cloud limits) holds it back
+            gap = gaps.get(e, 1.0) if _stop(c, a) else max(gaps.get(e, 1.0), RETRY_MIN if last else 0)
             if last and now - last < timedelta(minutes=gap):
                 continue  # just written: give it time (and cloud brands their pace)
             out.append(c)
@@ -73,6 +75,18 @@ class Sender:
                 _LOGGER.warning("Could not send %s.%s to %s: %s", c["domain"], c["service"], e, err)
                 self.log.insert(0, {"t": now.isoformat(), "call": f"{c['domain']}.{c['service']}", "data": c["data"], "ok": False})
         del self.log[60:]
+
+
+def _stop(c: dict[str, Any], a: dict[str, Any]) -> bool:
+    """Is this call turning the heat down - off, or a setpoint at least a degree below the one the thermostat has?"""
+    if c["service"] == "set_hvac_mode":
+        return c["data"].get("hvac_mode") == "off"
+    if c["service"] == "set_temperature":
+        try:
+            return float(c["data"]["temperature"]) <= float(a.get("temperature")) - 1.0
+        except (TypeError, ValueError, KeyError):
+            return False
+    return False
 
 
 def exercise_now(now: datetime, summer: bool) -> bool:

@@ -87,3 +87,24 @@ def test_not_used_when_the_room_is_already_warmer_than_its_top():
     top = 2.0 + m.s["r"]["th"][1] / m.s["r"]["th"][0]
     assert m.minutes_to("r", top + 0.5, top + 0.7, 2.0) is None
     assert m.minutes_to("r", 18.0, 21.0, 2.0) is not None
+
+
+def test_a_short_comfort_that_ended_cold_counts_as_late(tmp_path):
+    # The study: comfort 8-9 only, still cold when it ended - late by the whole hour, so the start moves earlier
+    lr = Learning(tmp_path)
+    at = T0.replace(hour=8)
+    for i in range(-30, 70):
+        now = at + timedelta(minutes=i)
+        lr.see_arrival("r", now, at if i < 0 else None, 20.0, 18.5, 0 <= i < 60, 0 <= i < 60, True)
+    assert lr.ontime("r")["pct"] == 0 and lr.lead_extra("r") > 0
+
+
+def test_a_radiator_warm_up_carries_on_once_begun():
+    from heat_pilot import plan
+
+    room = {"area_id": "r", "name": "R", "kind": "office", "heating": "radiator", "windows": [], "presence": []}
+    cfg = {"comfort": 20.0, "setback": 18.0, "night": 18.0, "day_from": 7, "day_to": 22}
+    now = datetime(2026, 11, 29, 7, 50, tzinfo=timezone.utc)
+    args = (room, cfg, {}, now, False, None, [8], 19.9, 12.0, False, False, False, False, None, False, False, None, 0, False)
+    assert plan.target(*args, {})["why"] != "preheat"  # 0.1° short: hardly any lead - not yet
+    assert plan.target(*args, {"preheat_for": now.replace(hour=8, minute=0).isoformat()})["why"] == "preheat"  # begun: carries on

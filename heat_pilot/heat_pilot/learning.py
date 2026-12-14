@@ -221,7 +221,12 @@ class Learning:
                 return
             mins = (now - datetime.fromisoformat(p["at"])).total_seconds() / 60
             if not aiming or mins > 240 or temp is None:
-                self._arr.pop(room, None)  # comfort was left (or a window, a hold) before it got warm
+                # Comfort was left (or a window, a hold) before it got warm. A short comfort (an hour in the study) that
+                # ended still cold was late by all of it: counted, or only "warm long before" ever moved the start and
+                # it drifted later and later while the room was cold every time
+                if learn and temp is not None and not aiming and 15 <= mins <= 240:
+                    self._move_lead(room, mins)
+                self._arr.pop(room, None)
             elif temp >= g - 0.3:
                 if learn:
                     self._move_lead(room, mins)  # this many minutes late: start earlier next time

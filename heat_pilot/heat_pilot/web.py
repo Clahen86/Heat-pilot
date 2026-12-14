@@ -12,6 +12,70 @@ from aiohttp import web
 FRONTEND = Path(__file__).parent / "frontend"
 
 
+LOGIN = """<!doctype html><meta name=viewport content="width=device-width"><title>Heat Pilot</title>
+<body style="font-family:sans-serif;max-width:360px;margin:15vh auto;padding:0 16px">
+<h2>Heat Pilot</h2><p>Enter the key from the app's log (or the HP_KEY you set):</p>
+<form><input name=key autofocus style="width:100%;padding:10px;font-size:16px"><button style="margin-top:10px;padding:10px 18px">Open</button></form>"""
+
+
+def api_key(pilot) -> str | None:
+    """Standalone (Docker, reachable from the network) the app asks for a key; as a Home Assistant add-on it doesn't -
+    it is only reached through Home Assistant there (ingress, the companion on the internal network). The key is
+    HP_KEY, or one made at the first start, kept in the data folder and written to the log."""
+    import os
+    import secrets
+
+    if os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HP_NO_KEY"):
+        return None
+    if os.environ.get("HP_KEY"):
+        return os.environ["HP_KEY"]
+    f = (pilot.file.parent if getattr(pilot, "file", None) else Path(os.environ.get("DATA_DIR", "/data"))) / "api_key"
+    try:
+        key = f.read_text().strip()
+    except OSError:
+        key = ""
+    import logging
+
+    log = logging.getLogger("heat_pilot")
+    if not key:
+        if (getattr(pilot, "settings", None) or {}).get("setup_done"):
+            # Running before the key came (0.37): its companion and bookmarks keep working - asked to set one
+            log.warning("Heat Pilot is open to anyone who can reach port 8099 - set HP_KEY to ask for a key")
+            return None
+        key = secrets.token_urlsafe(18)
+        try:
+            f.write_text(key)
+        except OSError:
+            pass
+    log.warning("Open Heat Pilot with this key: %s (or set HP_KEY)", key)
+    return key
+
+
+def key_guard(key: str | None):
+    """Every page and call needs the key: as a Bearer header (the companion integration), a cookie (the browser,
+    set once from ?key=) - else the page shows a small form for it, and the API answers 401."""
+    import hmac
+
+    @web.middleware
+    async def guard(request: web.Request, handler):
+        if not key:
+            return await handler(request)
+        given = request.query.get("key") or request.cookies.get("hp_key") or ""
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            given = auth[7:]
+        if not hmac.compare_digest(given.encode(), key.encode()):
+            if request.path == "/" and request.method == "GET":
+                return web.Response(text=LOGIN, content_type="text/html")
+            return web.json_response({"ok": False, "error": "key"}, status=401)
+        resp = await handler(request)
+        if request.query.get("key"):
+            resp.set_cookie("hp_key", key, max_age=365 * 86400, httponly=True, samesite="Strict")
+        return resp
+
+    return guard
+
+
 def make_app(pilot) -> web.Application:
     async def index(req: web.Request) -> web.Response:
         """The page, in Home Assistant's own language (not the browser's) - or ?lang=de to see another."""
@@ -40,7 +104,8 @@ def make_app(pilot) -> web.Application:
             pilot.resume(area)
             out = {"ok": True}
         else:
-            r = pilot.hold(area, body.get("temperature"), body.get("step"), bool(body.get("boost")), float(body.get("minutes") or 60))
+            r = pilot.hold(area, body.get("temperature"), body.get("step"), bool(body.get("boost")), float(body.get("minutes") or 60),
+                           body.get("until") if body.get("until") in ("next", "resume") else None)
             if r is None:
                 return web.json_response({"ok": False, "error": "unknown room"}, status=404)
             out = {"ok": True, **r}
@@ -68,6 +133,11 @@ def make_app(pilot) -> web.Application:
 
     async def plant_api(req: web.Request) -> web.Response:
         pilot.set_plant(await req.json())
+        pilot.tick()
+        return web.json_response({"ok": True})
+
+    async def demand_api(req: web.Request) -> web.Response:
+        pilot.set_demand(await req.json())
         pilot.tick()
         return web.json_response({"ok": True})
 
@@ -305,7 +375,7 @@ def make_app(pilot) -> web.Application:
         return web.Response(text=(FRONTEND / "support.js").read_text(), content_type="application/javascript",
                             headers={"Cache-Control": "no-cache"})
 
-    app = web.Application()
+    app = web.Application(middlewares=[key_guard(api_key(pilot))])
     app.router.add_get("/", index)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/room", room)
@@ -315,6 +385,7 @@ def make_app(pilot) -> web.Application:
     app.router.add_post("/api/district", district)
     app.router.add_post("/api/ventilation", vent)
     app.router.add_post("/api/plant", plant_api)
+    app.router.add_post("/api/demand", demand_api)
     app.router.add_post("/api/hotwater", hotwater)
     app.router.add_post("/api/messages", messages)
     app.router.add_post("/api/tune", tune)

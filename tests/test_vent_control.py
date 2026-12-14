@@ -19,7 +19,8 @@ def test_calls_put_the_unit_in_manual_then_the_step():
 
 
 def test_handback_and_pause_modes():
-    assert ventilation.handback_calls(UNIT, st())[0]["data"]["option"] == "automatic"
+    assert ventilation.handback_calls(UNIT, st(drift="manual"))[0]["data"]["option"] == "automatic"
+    assert ventilation.handback_calls(UNIT, st()) == []  # already automatic: handed back, nothing to send
     assert "fireplace" in ventilation.PAUSE_MODES and ventilation.mode_now(UNIT, st(drift="fireplace")) == "fireplace"
 
 

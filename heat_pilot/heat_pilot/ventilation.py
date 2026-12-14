@@ -192,7 +192,7 @@ def calls(unit: dict[str, Any], states: dict[str, Any], level: str) -> list[dict
 def handback_calls(unit: dict[str, Any], states: dict[str, Any]) -> list[dict[str, Any]]:
     """Heat Pilot lets go: the unit back to its own automatic mode (when it has one)."""
     opt = auto_option(unit, states)
-    if unit.get("mode_select") and opt:
+    if unit.get("mode_select") and opt and (states.get(unit["mode_select"]) or {}).get("state") != opt:
         return [{"domain": "select", "service": "select_option", "data": {"entity_id": unit["mode_select"], "option": opt}}]
     return []
 

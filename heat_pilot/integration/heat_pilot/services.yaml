@@ -24,6 +24,10 @@ set_temperature:
       default: 60
       selector:
         number: { min: 5, max: 720, unit_of_measurement: min }
+    until:
+      selector:
+        select:
+          options: ["minutes", "next", "resume"]
 resume:
   fields:
     area_id:

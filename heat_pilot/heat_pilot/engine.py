@@ -5,7 +5,7 @@ Each room starts in shadow: worked out and shown, nothing sent. Control is turne
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
@@ -14,13 +14,40 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import air, alerts, brands, discover, features, hotwater, people, plan, plant, pricefeed, sunfeed, supply, thermal, valves, ventilation
+from . import air, alerts, brands, demand, discover, features, hotwater, people, plan, plant, pricefeed, sunfeed, supply, thermal, valves, ventilation
 from .signals import Watch
 from .control import Sender, exercise_now
 from .learning import Learning, Model, seed
 
 _LOGGER = logging.getLogger(__name__)
-ROOM_KEYS = {"no_learning", "doors_extra", "evening", "evening_from", "evening_to", "price_flex", "kind", "heating", "temp_sensor", "comfort", "setback", "night", "away", "day_from", "day_to", "excluded", "fixed_hours", "owner", "airflow"}
+DROP_C = 1.0  # a room without a window sensor: this fall within 10 minutes is an open window
+DROP_OFF_MIN = 20
+RELAY_BAND = 0.2  # a heater on a switch: on this far under the target, off this far over
+RELAY_MIN = 5
+ROOM_KEYS = {"no_learning", "doors_extra", "evening", "evening_from", "evening_to", "price_flex", "kind", "heating", "temp_sensor", "comfort", "setback", "night", "away", "day_from", "day_to", "excluded", "fixed_hours", "owner", "airflow", "schedule", "schedule_entity"}
+
+
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def schedule_hours(week: dict[str, Any]) -> dict[int, list[int]]:
+    """A Schedule helper's week ({"monday": [{"from": "07:00:00", "to": "09:30:00"}, …], …}) as comfort hours per day:
+    an hour counts when at least half of it is inside a block."""
+    out = {}
+    for d, name in enumerate(DAYS):
+        hours = set()
+        for b in week.get(name) or []:
+            try:
+                fh, fm = (int(x) for x in str(b.get("from"))[:5].split(":"))
+                th, tm = (int(x) for x in str(b.get("to"))[:5].split(":"))
+            except (TypeError, ValueError):
+                continue
+            a, z = fh * 60 + fm, (th * 60 + tm) or 24 * 60  # "00:00" as the end is midnight
+            for h in range(24):
+                if min(z, h * 60 + 60) - max(a, h * 60) >= 30:
+                    hours.add(h)
+        out[d] = sorted(hours)
+    return out
 
 
 def f_to_c(v: float) -> float:
@@ -228,8 +255,9 @@ class Pilot:
         for r in self.found:
             own = (self.settings.get("rooms") or {}).get(r["area_id"]) or {}
             room = {**r, **{k: v for k, v in own.items() if k in ("kind", "heating", "temp_sensor", "excluded")}}
-            room["cfg"] = {**plan.defaults(room), **{k: v for k, v in own.items() if k in ROOM_KEYS - {"kind", "heating", "temp_sensor", "excluded", "fixed_hours", "owner", "doors_extra", "airflow"}}}
-            if "comfort" not in own and not own.get("no_learning") and (learned := self.model.comfort(r["area_id"])) is not None:
+            room["cfg"] = {**plan.defaults(room), **{k: v for k, v in own.items() if k in ROOM_KEYS - {"kind", "heating", "temp_sensor", "excluded", "fixed_hours", "owner", "doors_extra", "airflow", "schedule", "schedule_entity"}}}
+            if "comfort" not in own and not own.get("no_learning") and features.active(self.settings, getattr(self, "have", None) or {"learn_comfort": True}).get("learn_comfort") \
+                    and (learned := self.model.comfort(r["area_id"])) is not None:
                 room["cfg"]["comfort"] = learned
                 room["comfort_learned"] = True
             room["fixed_hours"] = bool(own.get("fixed_hours"))
@@ -249,6 +277,24 @@ class Pilot:
             if k in ROOM_KEYS:
                 if k == "owner":
                     own[k] = v or ""  # "" = nobody's room (also stops the guess)
+                elif k == "schedule":  # {"0": [7, 8, …], …}: only whole hours 0-23, days 0-6; empty = learned again
+                    clean = {}
+                    for d, hrs in (v or {}).items() if isinstance(v, dict) else ():
+                        try:
+                            if 0 <= int(d) <= 6 and isinstance(hrs, list):
+                                clean[str(int(d))] = sorted({int(h) for h in hrs if 0 <= int(h) <= 23})
+                        except (TypeError, ValueError):
+                            continue
+                    if clean:
+                        own[k] = clean
+                    else:
+                        own.pop(k, None)
+                elif k == "schedule_entity":
+                    if isinstance(v, str) and v.startswith("schedule."):
+                        own[k] = v
+                        self._sched_at = None  # read at once
+                    else:
+                        own.pop(k, None)
                 elif v is None or v == "":
                     own.pop(k, None)
                 else:
@@ -256,9 +302,10 @@ class Pilot:
         self.save()
 
     def hold(self, area: str, temp: float | None = None, step: float | None = None, boost: bool = False,
-             minutes: float = HOLD_MIN_CARD) -> dict[str, Any] | None:
+             minutes: float = HOLD_MIN_CARD, until: str | None = None) -> dict[str, Any] | None:
         """The dashboard card: a temperature for a while (or a boost) - kept apart from turning by hand, so nothing
-        is learned from it. The hold ends by itself; resume() ends it now."""
+        is learned from it. The hold ends by itself; resume() ends it now. until: "next" - until the plan's next change
+        (comfort ends, night begins), "resume" - until resumed (at most a week); otherwise the minutes."""
         tz = ZoneInfo(self.ha.config.get("time_zone") or "UTC")
         now = datetime.now(tz)
         room = next((r for r in self.rooms() if r["area_id"] == area), None)
@@ -274,7 +321,24 @@ class Pilot:
         else:
             t = base_t + float(step or 0) * (5 / 9 if self.fahrenheit else 1)
         t = round(min(MAX_HOLD, max(MIN_HOLD, t)) * 2) / 2
-        self.watch.manual[area] = {"temp": t, "until": now + timedelta(minutes=float(minutes)), "card": True, "boost": bool(boost)}
+        end = now + timedelta(minutes=float(minutes))
+        if until == "resume":
+            end = now + timedelta(days=7)
+        elif until == "next":
+            nxt = None
+            w = n.get("want") or {}
+            if w.get("why") != "manual":  # (a hold's own end is not the plan's next change)
+                try:
+                    nxt = datetime.fromisoformat(str(w.get("until") or ""))
+                except ValueError:
+                    pass
+            if nxt is None or nxt <= now:  # the next time the plan's own reason changes (holds left out)
+                tl = [q for q in ((getattr(self, "timelines", None) or {}).get(area) or []) if q.get("why") != "manual"]
+                first = next((q for q in tl if datetime.fromisoformat(q["t"]) >= now - timedelta(minutes=15)), None)
+                nxt = next((datetime.fromisoformat(q["t"]) for q in tl if first and datetime.fromisoformat(q["t"]) > now
+                            and (q.get("why"), q.get("temp")) != (first.get("why"), first.get("temp"))), None)
+            end = nxt if nxt and nxt > now else now + timedelta(hours=3)
+        self.watch.manual[area] = {"temp": t, "until": end, "card": True, "boost": bool(boost), "kind": until or "minutes"}
         return {"temp": t, "until": self.watch.manual[area]["until"].isoformat(), "boost": bool(boost)}
 
     def resume(self, area: str) -> None:
@@ -288,6 +352,16 @@ class Pilot:
         if mode not in ("shadow", "control", "off"):
             return
         modes = self.settings.setdefault("modes", {})
+        # A heater on a switch in a room that leaves control is turned off - never left running with nobody steering it
+        leaving = [r for r in self.found if r.get("relays") and modes.get(r["area_id"]) == "control"
+                   and (area is None or area in ("*", r["area_id"])) and mode != "control"]
+        if leaving:
+            hb = self.settings.setdefault("handback", {})
+            for r in leaving:
+                hb["relay:" + r["area_id"]] = {"what": {"relays": list(r["relays"])}, "since": datetime.now(timezone.utc).isoformat(), "tried": None}
+        if mode == "control":  # taken over again: a pending "turn the heater off" would undo it
+            for k in [k for k in (self.settings.get("handback") or {}) if k.startswith("relay:") and (area == "*" or k == "relay:" + str(area))]:
+                self.settings["handback"].pop(k, None)
         if area == "*":  # the whole house at once (every room found)
             for r in self.found:
                 modes[r["area_id"]] = mode
@@ -300,10 +374,138 @@ class Pilot:
             modes[area] = mode
         self.save()
 
+    def relay_calls(self, e: str, s: dict[str, Any], want: float | None, temp: float | None, now: datetime,
+                    sending: bool = True) -> tuple[list[dict[str, Any]], bool]:
+        """Heat Pilot as the thermostat of a heater on a switch: on under the target by RELAY_BAND, off over it by as
+        much, as it is in between; off when the room wants no heat - and off when the room's reading is gone (a heater
+        is never left running blind); never switched again within RELAY_MIN minutes. (calls, whether it is as wanted)
+        sending: the room is in control - only then is the switch time remembered."""
+        cur = s.get("state")
+        if cur not in ("on", "off"):
+            return [], True
+        if want is None or temp is None:
+            on = False
+        elif temp < want - RELAY_BAND:
+            on = True
+        elif temp >= want + RELAY_BAND:
+            on = False
+        else:
+            on = cur == "on"
+        if on == (cur == "on"):
+            return [], True
+        last = self.__dict__.setdefault("_relay_at", {}).get(e)
+        if last and (now - last).total_seconds() < RELAY_MIN * 60 and on:
+            return [], False  # just switched: a relay isn't clicked on and off (turning off always goes at once)
+        if sending:
+            self._relay_at[e] = now
+        return [{"domain": e.split(".")[0], "service": "turn_on" if on else "turn_off", "data": {"entity_id": e}}], False
+
+    def week_hours(self, own: dict[str, Any]) -> dict[int, list[int]]:
+        """The room's comfort hours for the days the owner planned: a Home Assistant Schedule helper first, then the
+        week drawn in the room's page ("0" = Monday … "6" = Sunday, the hours that are warm). Days not planned
+        keep what was learned."""
+        ent = own.get("schedule_entity")
+        if ent and (got := (getattr(self, "_sched_cache", None) or {}).get(ent)) is not None:
+            return got
+        out = {}
+        for d, hrs in (own.get("schedule") or {}).items():
+            try:
+                out[int(d)] = sorted({int(h) for h in hrs if 0 <= int(h) <= 23})
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    async def refresh_schedules(self, now: datetime) -> None:
+        """The Schedule helpers rooms follow: their week read every 15 minutes (schedule.get_schedule) - an hour
+        counts when the helper is on for at least half of it."""
+        if getattr(self, "_sched_at", None) and (now - self._sched_at).total_seconds() < 900:
+            return
+        self._sched_at = now
+        cache = self.__dict__.setdefault("_sched_cache", {})
+        for ent in {o.get("schedule_entity") for o in (self.settings.get("rooms") or {}).values() if o.get("schedule_entity")}:
+            try:
+                res = await self.ha.call_service("schedule", "get_schedule", {"entity_id": ent}, response=True)
+            except Exception as err:  # noqa: BLE001 - the helper gone or an older Home Assistant: the room's own week
+                _LOGGER.warning("Could not read the schedule %s: %s", ent, err)
+                cache.pop(ent, None)
+                continue
+            week = (((res or {}).get("response") or res or {}).get(ent)) or {}
+            cache[ent] = schedule_hours(week)
+
+    def _drop_window(self, area: str, temp: float | None, now: datetime) -> bool:
+        """A room without a window sensor: the temperature falling fast (1 °C or more within 10 minutes) is taken as a
+        window opened - heating off for 20 minutes, then judged again (a window still open keeps it falling)."""
+        hist = self.__dict__.setdefault("_drop_temps", {}).setdefault(area, [])
+        until = self.__dict__.setdefault("_drop_until", {})
+        if temp is not None:
+            hist.append((now, float(temp)))
+            hist[:] = [(t, v) for t, v in hist if now - t <= timedelta(minutes=10)]
+        if until.get(area) and now < until[area]:
+            return True
+        until.pop(area, None)
+        if len(hist) >= 3 and temp is not None and max(v for _t, v in hist) - float(temp) >= DROP_C:
+            until[area] = now + timedelta(minutes=DROP_OFF_MIN)
+            hist[:] = [(now, float(temp))]
+            _LOGGER.info("%s: the temperature fell fast - taken as an open window for %d minutes", area, DROP_OFF_MIN)
+            return True
+        return False
+
+    def _handbacks(self, now: datetime) -> list[dict[str, Any]]:
+        """Giving the heating curve, the tank and the ventilation back to the owner: kept (also over a restart) until
+        what was handed back reads back as it should - not dropped after one try that may have failed. Tried every
+        five minutes, given up after a day."""
+        hb = self.settings.setdefault("handback", {})
+        changed = False
+        for key, attr in (("plant", "plant_handback"), ("hw", "hw_handback"), ("vent", "vent_handback"), ("demand", "demand_handback")):
+            v = getattr(self, attr, None)
+            if v:
+                hb[key] = {"what": v if isinstance(v, dict) else True, "since": now.isoformat(), "tried": None}
+                setattr(self, attr, False if key == "vent" else None)
+                changed = True
+        out: list[dict[str, Any]] = []
+        for key, item in list(hb.items()):
+            what = item.get("what")
+            if key == "plant":
+                calls = self.plant.handback(what, self.ha.states)
+            elif key == "hw":
+                calls = hotwater.handback(what, self.ha.states, self.fahrenheit)
+            elif key == "demand":
+                calls = demand.handback(what if isinstance(what, dict) else {}, self.ha.states)
+            elif key.startswith("relay:"):
+                calls = [{"domain": e.split(".")[0], "service": "turn_off", "data": {"entity_id": e}}
+                         for e in (what or {}).get("relays") or [] if (self.ha.states.get(e) or {}).get("state") == "on"]
+            else:
+                calls = ventilation.handback_calls(self.vent, self.ha.states) if self.vent else []
+            try:
+                old = (now - datetime.fromisoformat(item["since"])).total_seconds() > 86400
+            except (KeyError, TypeError, ValueError):
+                old = True
+            ent = (what or {}).get("entity") if isinstance(what, dict) else None
+            if key == "vent" and self.vent:
+                ent = self.vent.get("mode_select")
+            if not calls and not old and ent and (self.ha.states.get(ent) or {}).get("state") in (None, "unavailable", "unknown"):
+                continue  # gone for now: not taken as handed back - tried again when it is there
+            if not calls or old:
+                if calls:
+                    _LOGGER.warning("Could not give %s back to its own settings in a day - left as it is", key)
+                hb.pop(key)
+                changed = True
+                continue
+            tried = item.get("tried")
+            if tried and (now - datetime.fromisoformat(tried)).total_seconds() < 300:
+                continue
+            item["tried"] = now.isoformat()
+            changed = True
+            out += calls
+        if changed:
+            self.save()
+        return out
+
     async def control(self) -> None:
         """Send what the rooms in control need (nothing at all while every room is in shadow)."""
         tz = ZoneInfo(self.ha.config.get("time_zone") or "UTC")
         now = datetime.now(tz)
+        await self.refresh_schedules(now)
         rooms = {r["area_id"]: r for r in self.rooms() if not r.get("excluded")}
         todo = []
         for a_id, n in self.now.items():
@@ -337,20 +539,14 @@ class Pilot:
             if not (last and (now - last).total_seconds() < 300):  # the tank isn't written more than every five minutes
                 todo += hw["calls"]
                 self.hw_last_call = now
+        if getattr(self, "demand_now", None) and self.demand_now.get("calls"):
+            todo += self.demand_now["calls"]
         if self.plant_now and self.plant_now.get("calls"):
             last = getattr(self, "plant_last_call", None)
             if not (last and (now - last).total_seconds() < 300):  # the curve isn't written more than every five minutes
                 todo += self.plant_now["calls"]
                 self.plant_last_call = now
-        if getattr(self, "plant_handback", None):
-            todo += self.plant.handback(self.plant_handback, self.ha.states)
-            self.plant_handback = None
-        if getattr(self, "hw_handback", None):
-            todo += hotwater.handback(self.hw_handback, self.ha.states, self.fahrenheit)
-            self.hw_handback = None
-        if self.vent and getattr(self, "vent_handback", False):
-            todo += ventilation.handback_calls(self.vent, self.ha.states)
-            self.vent_handback = False
+        todo += self._handbacks(now)
         if todo:
             await self.sender.send(self.ha, todo, now, lambda e, v, t: self.watch.wrote(e, self.c(v) or v, t))
         if self.settings.get("watchdog_restart"):  # the radio drops commands: restart it (at most every 2 hours)
@@ -400,7 +596,19 @@ class Pilot:
             # The valve's parts are named after the device, which may differ from the climate's own name
             # ("termostat_traeningsrum_termostat" -> "termostat_traeningsrum_..."): both are tried.
             bases = [base] + ([base.rsplit("_", 1)[0]] if "_" in base else [])
-            find = lambda dom, ns: next((f"{dom}.{b}_{n}" for b in bases for n in ns if f"{dom}.{b}_{n}" in self.ha.states), None)  # noqa: E731
+            reg = getattr(self, "reg_entities", None) or {}
+            dev = (reg.get(th["entity_id"]) or {}).get("device_id")
+
+            def find(dom: str, ns: tuple, _dev=dev, _bases=bases):
+                # First the valve's own device (a renamed entity is still found): by the integration's key, or a name
+                # that ends the same; then by the name, as before
+                if _dev:
+                    mine = [e for e, x in reg.items() if x.get("device_id") == _dev and e.startswith(dom + ".") and e in self.ha.states]
+                    for n in ns:
+                        hit = next((e for e in mine if (reg[e].get("translation_key") or "") == n or e.endswith("_" + n)), None)
+                        if hit:
+                            return hit
+                return next((f"{dom}.{b}_{n}" for b in _bases for n in ns if f"{dom}.{b}_{n}" in self.ha.states), None)
             number, select, option = rule
             sel = find("select", names(select)) if select else None
             if sel:
@@ -422,7 +630,23 @@ class Pilot:
             if last and (now - last).total_seconds() < every * 60 - 5:
                 continue
             fed[num] = now
-            v = round(value * float(prof.get("room_sensor_scale") or 1), 2)
+            na = (self.ha.states.get(num) or {}).get("attributes") or {}
+            su = str((s.get("attributes") or {}).get("unit_of_measurement") or "")
+            nu = str(na.get("unit_of_measurement") or "")
+            val = value
+            if "F" in su and "C" in nu:  # the valve's number in another unit than the sensor
+                val = (value - 32) * 5 / 9
+            elif "C" in su and "F" in nu:
+                val = value * 9 / 5 + 32
+            v = round(val * float(prof.get("room_sensor_scale") or 1), 2)
+            try:  # inside the number's own range and steps
+                lo, hi = float(na["min"]), float(na["max"])
+                if not lo <= v <= hi:
+                    continue  # a reading the valve can't take (a wrong unit, a broken sensor): not sent at all
+                if (stp := float(na.get("step") or 0)) > 0:
+                    v = round(round(v / stp) * stp, 2)
+            except (KeyError, TypeError, ValueError):
+                pass
             out.append({"domain": "number", "service": "set_value", "data": {"entity_id": num, "value": v}})
         return out
 
@@ -599,12 +823,16 @@ class Pilot:
                 no_learn = bool(own.get("no_learning"))  # a room hardly used: its own hours and comfort, nothing learned
                 own_hours = bool(own.get("fixed_hours")) or no_learn
                 by_day = {d: (None if own_hours else self.learning.hours(a_id, d)) for d in range(7)}
+                for d, h in self.week_hours(own).items():  # the owner's own week (or a Schedule helper) wins that day
+                    by_day[d] = h
                 if plan.floor_min(r, {**plan.defaults(r), **r["cfg"]}) is not None:
                     by_day = {d: plan.fill_gaps(h) for d, h in by_day.items()}  # a slow floor: short breaks stay warm
                 moving = any((st.get(p) or {}).get("state") == "on" or self._recent_on(st.get(p), now) for p in r["presence"])
                 # Heating now: as the valve says - or, for one that never says (an Aqara E1), by its valve position or its
                 # setpoint above the room (valves.py). Learned from: how fast the room warms, and what the sun gives.
                 heating_now = valves.heating(st, r["thermostats"], temp, self.c)
+                if r.get("relays"):  # a heater on a switch: heating while it is on
+                    heating_now = any((st.get(e) or {}).get("state") == "on" for e in r["relays"])
                 valve_pct = valves.room_position(st, r["thermostats"])
                 # the valve was asked to heat (its own setpoint a degree over the room): only then is a closed valve stuck
                 sps = [self.c(((st.get(th["entity_id"]) or {}).get("attributes") or {}).get("temperature")) for th in r["thermostats"]]
@@ -621,6 +849,8 @@ class Pilot:
                 hours_today = by_day[now.weekday()]
                 self.model.see(a_id, now, temp, outdoor_now, heating_now, sunny, sun_up, sun_now)
                 window_open = any((st.get(w) or {}).get("state") == "on" for w in r.get("windows") or [])
+                drop_open = not r.get("windows") and self._drop_window(a_id, temp, now)
+                window_open = window_open or drop_open
                 self.thermal.see(a_id, now, temp, outdoor_now, heating_now,
                                  ((sun_now if sun_now is not None else 1.0 if sunny else 0.0) if sun_up else 0.0),
                                  not window_open and not self.sensor_lost(r, now), self.model.loss(a_id), rate)
@@ -648,6 +878,7 @@ class Pilot:
                     "hold_warm": drop is not None and drop < 0.5,
                     "lead_extra": 0.0 if no_learn else self.learning.lead_extra(a_id),
                     "preheat_for": (self.__dict__.setdefault("_preheat_for", {})).get(a_id),
+                    "window_drop": drop_open,
                 }
                 want = plan.target(r, r["cfg"], st, now, away, manual, hours_today, temp, rate, moving or signs,
                                    on["shower"] and self.watch.shower(a_id, now), on["sun"] and self.watch.sun_warms(r, st, now),
@@ -658,7 +889,7 @@ class Pilot:
                     pf[a_id] = nxt.isoformat()  # begun: a water floor carries the warm-up on until then (plan.target)
                 elif nxt is None or (pf.get(a_id) and now >= datetime.fromisoformat(pf[a_id])):
                     pf.pop(a_id, None)
-                if manual and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
+                if manual and on["learn_comfort"] and r["cfg"].get("comfort") and plan.NIGHT_TO <= now.hour < plan.NIGHT_FROM and not no_learn and not self.watch.manual.get(a_id, {}).get("learned") \
                         and not self.watch.manual.get(a_id, {}).get("card"):  # boost and +/- on the card: never learned from
                     self.model.learn_comfort(a_id, manual["temp"], r["cfg"]["comfort"])  # turned by hand: comfort moves a little
                     self.watch.manual[a_id]["learned"] = True
@@ -732,6 +963,14 @@ class Pilot:
                         same = same and cur is not None and abs(cur - send) <= 0.5 and (not cur_off or warm)
                     devs.append({"entity_id": th["entity_id"], "name": th["name"], "brand": th["brand"], "state": s.get("state"),
                                  "setpoint": cur, "temp": self.c(a.get("current_temperature")), "action": a.get("hvac_action")})
+                for e in r.get("relays") or []:
+                    c, ok = self.relay_calls(e, st.get(e) or {}, send, temp, now, self.mode(a_id) == "control")
+                    calls += c
+                    same = same and ok
+                    s = st.get(e) or {}
+                    devs.append({"entity_id": e, "name": (s.get("attributes") or {}).get("friendly_name") or e, "brand": "Relay",
+                                 "state": s.get("state"), "setpoint": None, "temp": None,
+                                 "action": "heating" if s.get("state") == "on" else "idle"})
                 self.agree["checks"] += 1
                 self.agree["same"] += int(same)
                 out[a_id] = {"want": want, "temp": temp, "devices": devs, "calls": calls, "same": same, "mode": self.mode(a_id),
@@ -749,6 +988,18 @@ class Pilot:
         self.plant.see(now, out, outdoor_now)
         pcfg = self.plant_cfg()
         self.plant_now = self.plant.decide(pcfg, st, now) if pcfg.get("entity") else None
+        dcfg = self.settings.get("demand") or {}
+        if dcfg.get("entity"):
+            ctl_rooms = {a: n for a, n in self.now.items() if self.mode(a) == "control"}
+            names = {r["area_id"]: r.get("name") or r["area_id"] for r in self.found}
+            # No room in control: it only shows what all the rooms would ask for - never switches the source on that
+            room_th = {t["entity_id"] for r in self.found for t in r["thermostats"]}
+            cfg_d = dcfg if (ctl_rooms and dcfg.get("entity") not in room_th) else {**dcfg, "mode": "shadow"}
+            self.demand_now = demand.decide(cfg_d, ctl_rooms or dict(self.now), names, st, self.__dict__.setdefault("_demand_state", {}), now)
+            if self.demand_now is not None:
+                self.demand_now["mode"] = dcfg.get("mode") or "shadow"
+        else:
+            self.demand_now = None
         self.alerts.check(rooms, out, st, now, outdoor_now, getattr(self, "cooling_info", None))
         from . import watchdog
 
@@ -960,6 +1211,8 @@ class Pilot:
 
     def set_hotwater(self, values: dict[str, Any]) -> None:
         """Settings -> Hot water: which tank, the temperatures, the shower times, and shadow or control."""
+        if values.get("mode") == "control":
+            (self.settings.get("handback") or {}).pop("hw", None)  # taken over again: an old handing back would undo it
         h = self.settings.setdefault("hotwater", {})
         if values.get("mode") in ("shadow", "control"):
             if h.get("mode") == "control" and values["mode"] == "shadow":
@@ -991,6 +1244,8 @@ class Pilot:
         return {**(self.plant_found or {}), **own}
 
     def set_plant(self, values: dict[str, Any]) -> None:
+        if values.get("mode") == "control":
+            (self.settings.get("handback") or {}).pop("plant", None)  # taken over again: an old handing back would undo it
         p = self.settings.setdefault("plant", {})
         if values.get("mode") in ("shadow", "control"):
             if p.get("mode") == "control" and values["mode"] == "shadow":
@@ -1006,7 +1261,31 @@ class Pilot:
                 p.update({"entity": e, "mode": "shadow"})
         self.save()
 
+    def set_demand(self, values: dict[str, Any]) -> None:
+        """The heat source on demand (demand.py): its entity, and shadow / control."""
+        d = self.settings.setdefault("demand", {})
+        hb = self.settings.setdefault("handback", {})
+
+        def give_back() -> None:  # on again: the house never left without heat - kept in the same write (a restart)
+            hb["demand"] = {"what": dict(d), "since": datetime.now(timezone.utc).isoformat(), "tried": None}
+
+        if values.get("mode") in ("shadow", "control"):
+            if d.get("mode") == "control" and values["mode"] == "shadow":
+                give_back()
+            if values["mode"] == "control":
+                hb.pop("demand", None)  # taken over again: an old handing back would undo it
+            d["mode"] = values["mode"]
+        if "entity" in values:
+            e = str(values["entity"] or "")
+            if e == "" or e.split(".")[0] in ("switch", "input_boolean", "climate"):
+                if d.get("mode") == "control" and d.get("entity"):
+                    give_back()
+                d.update({"entity": e, "mode": "shadow"})
+        self.save()
+
     def set_ventilation(self, values: dict[str, Any]) -> None:
+        if values.get("mode") == "control":
+            (self.settings.get("handback") or {}).pop("vent", None)  # taken over again: an old handing back would undo it
         v = self.settings.setdefault("ventilation", {})
         if values.get("mode") in ("shadow", "control"):
             if v.get("mode") == "control" and values["mode"] == "shadow":
@@ -1163,10 +1442,15 @@ class Pilot:
         now = datetime.now(tz)
         for room in rooms:
             room["timeline"] = self.timelines.get(room["area_id"]) or []
+            o = own_rooms.get(room["area_id"]) or {}
+            room["schedule"] = o.get("schedule") or {}
+            room["schedule_entity"] = o.get("schedule_entity") or ""
+            held = self.watch.manual_for(room["area_id"], now)
+            room["boost"] = bool(held and held.get("boost"))  # (the room's thermostat in Home Assistant shows it)
         out_t = self.outdoor()
         sun = (self.ha.states.get("sun.sun") or {}).get("state")
         return {"unit": "°F" if self.fahrenheit else "°C", "sent": self.sender.log[:20], "setup_done": bool(self.settings.get("setup_done")), "all_doors": [{"entity_id": e, "name": (self.ha.states.get(e) or {}).get("attributes", {}).get("friendly_name") or e} for e in self.all_doors],
-                "arm": getattr(self, "arm", None), "cold_snap": getattr(self, "cold_snap", False), "tune": features.tune_view(self.settings), "month": self.month_report(now), "floors": self.floors, "layout": self.settings.get("layout") or {}, "layout_extra": self.settings.get("layout_extra") or [], "layout_plans": self.settings.get("layout_plans") or {}, "layout_openings": self.settings.get("layout_openings") or {}, "sun": sun, "sun_source": self.sunfeed.source, "sky": self.sky(), "rooms": rooms, "unplaced": self.unplaced, "away": getattr(self, "away", False), "now": now.isoformat(),
+                "arm": getattr(self, "arm", None), "cold_snap": getattr(self, "cold_snap", False), "tune": features.tune_view(self.settings), "month": self.month_report(now), "floors": self.floors, "layout": self.settings.get("layout") or {}, "layout_extra": self.settings.get("layout_extra") or [], "layout_plans": self.settings.get("layout_plans") or {}, "layout_openings": self.settings.get("layout_openings") or {}, "sun": sun, "sun_source": self.sunfeed.source, "sky": self.sky(), "rooms": rooms, "demand": getattr(self, "demand_now", None), "demand_options": [o for o in demand.candidates(self.ha.states) if o["entity_id"] not in {t["entity_id"] for r in self.found for t in r["thermostats"]}], "schedules": [{"entity_id": e, "name": (st.get("attributes") or {}).get("friendly_name") or e} for e, st in self.ha.states.items() if e.startswith("schedule.")], "unplaced": self.unplaced, "away": getattr(self, "away", False), "now": now.isoformat(),
                 "agree": round(100 * a["same"] / a["checks"]) if a["checks"] else None, "outdoor": out_t,
                 "learning": {**self.learning.summary(now, [r["area_id"] for r in rooms if not r.get("excluded")]),
                              "measured": getattr(self, "measured", None)},  # saved on the heat meter, when it can be told

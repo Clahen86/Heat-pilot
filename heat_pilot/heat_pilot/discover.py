@@ -83,8 +83,13 @@ def find(areas: list[dict[str, Any]], devices_list: list[dict[str, Any]], entiti
     for area, ents in sorted(by_area.items(), key=lambda kv: area_name.get(kv[0], kv[0]).lower()):
         climates = [e for e in ents if e["entity_id"].startswith("climate.") and e.get("platform") not in brands.GROUP_PLATFORMS
                     and not not_a_thermostat(e["entity_id"], states[e["entity_id"]].get("attributes") or {}, e.get("platform"))]
+        relays: list[str] = []
         if not climates:
-            continue
+            # No thermostat: an electric heater on a switch (a panel heater on a smart plug, a relay) - Heat Pilot is
+            # its thermostat then, with the room's own temperature sensor (below)
+            relays = sorted(e["entity_id"] for e in ents if e["entity_id"].startswith("switch.") and _heater(e["entity_id"], states))
+            if not relays:
+                continue
         name = area_name.get(area, area)
         thermostats = []
         for e in climates:
@@ -123,13 +128,16 @@ def find(areas: list[dict[str, Any]], devices_list: list[dict[str, Any]], entiti
         batteries = sorted(e["entity_id"] for es in by_area.values() for e in es
                            if e.get("device_id") in own_devs and e["entity_id"].startswith("sensor.")
                            and (states[e["entity_id"]].get("attributes") or {}).get("device_class") == "battery")
-        floor = all(t["floor"] for t in thermostats) or (room_kind(name) == "bathroom" and any(t["floor"] for t in thermostats))
+        if relays and not temps:
+            continue  # a heater on a switch needs the room's own temperature to be steered
+        floor = bool(thermostats) and all(t["floor"] for t in thermostats) or (room_kind(name) == "bathroom" and any(t["floor"] for t in thermostats))
         # Electric floor heating (fast, thin layer) measures its own power; water floor heating doesn't. In doubt: water.
         tdevs = {e.get("device_id") for e in climates if e.get("device_id")}
         powered = any(e.get("device_id") in tdevs and (states.get(e["entity_id"], {}).get("attributes") or {}).get("device_class") in ("power", "energy")
                       for e in entities if e["entity_id"] in states)
         electric = powered or any(ELECTRIC_WORDS.search(f"{t['entity_id']} {t['name']} {t.get('model') or ''}") for t in thermostats)
-        rooms.append({"area_id": area, "name": name, "kind": room_kind(name), "floor_id": area_floor.get(area), "heating": "floor" if floor else "radiator",
+        rooms.append({"area_id": area, "name": name, "kind": room_kind(name), "floor_id": area_floor.get(area),
+                      "heating": "electric" if relays else "floor" if floor else "radiator", "relays": relays,
                       "floor_kind": ("electric" if electric else "water") if floor else None, "thermostats": thermostats, "temp_sensor": temps[0] if temps else None, "temp_options": temps,
                       "windows": windows, "doors": doors, "presence": presence, "humidity": humidity[:1], "co2": co2[:1], "pm25": pm25[:1], "lights": lights, "batteries": batteries})
     # Thermostats with no area (a single Nest or ecobee is often never put in a room): each is a room of its own,
@@ -155,6 +163,20 @@ def find(areas: list[dict[str, Any]], devices_list: list[dict[str, Any]], entiti
                                        "max_temp": attrs.get("max_temp"), "step": attrs.get("target_temp_step"), "floor": False,
                                        "profile": {k: v for k, v in prof.items() if k != "name"}}]})
     return rooms
+
+
+HEATER_WORDS = re.compile(r"heater|panel_?heat|panelovn|panelradiator|radiator|konvektor|convector|elvarme|el_varme|elradiator|"
+                          r"varme(?!pumpe|vand|vann)|heizung|heizk|heizl|radiateur|chauffage|convecteur|infrarot|infrared|straalkachel|"
+                          r"värmeelement|varmeelement", re.I)
+NOT_HEATER = re.compile(r"oven|(?<!panel)ovn|stove|komfur|water|vand|vann|vatten|wasser|eau|boiler|kedel|tank|dhw|pool|towel|håndklæde|handduk|kettle|kaffe|coffee|"
+                        r"floor_?pump|pump|fan|light|lys|lamp|child_lock|lock|display|led|window|vindue|eco|boost|frost|away|auto", re.I)
+
+
+def _heater(eid: str, states: dict[str, Any]) -> bool:
+    """A switch that looks like an electric heater by its name (and not a part of something else)."""
+    a = (states.get(eid) or {}).get("attributes") or {}
+    text = f"{eid} {a.get('friendly_name', '')}"
+    return bool(HEATER_WORDS.search(text)) and not NOT_HEATER.search(text)
 
 
 def unplaced(entities: list[dict[str, Any]], devices_list: list[dict[str, Any]], states: dict[str, Any]) -> list[str]:

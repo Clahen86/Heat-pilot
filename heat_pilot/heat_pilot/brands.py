@@ -63,7 +63,8 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 
 # Climate groups (a helper that drives several thermostats as one): the thermostats in them are driven
 # directly, never also through the group.
-GROUP_PLATFORMS = {"group", "climate_group", "climate_group_helper"}
+GROUP_PLATFORMS = {"group", "climate_group", "climate_group_helper",
+                   "heat_pilot"}  # (Heat Pilot's own room thermostats in Home Assistant - never steered as a room's valve)
 
 # By device model (Zigbee2MQTT, ZHA): what the valve itself does.
 MODELS: list[tuple[str, dict[str, Any]]] = [

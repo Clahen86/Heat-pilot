@@ -6,6 +6,23 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.37.0 – 2026-12-14
+- A thermostat for every room in Home Assistant (climate entities from the Varmepilot integration): the usual thermostat cards, automations, Assist ("set the living room to 22") and Google/Apple Home. A temperature set there holds until the plan's next change; auto goes back to the plan; the boost preset warms for an hour
+- Holds can last "until the plan's next change" or "until resumed" (heat_pilot.set_temperature with until)
+- Your own week plan per room: tap the hours, copy Monday to all days or another room's week – or follow a Home Assistant Schedule helper. Days you don't plan keep what was learned
+- Boiler / heat pump on demand: one switch (or the boiler's own thermostat) on while a room needs heat, off when none does – at least 6 minutes at a time, and on again when control stops
+- A heater on a switch (a panel heater on a smart plug) in a room with a temperature sensor is found, and Heat Pilot is its thermostat
+- No window sensor: a room whose temperature falls 1 °C in 10 minutes isn't heated for 20 minutes
+- The welcome guide shows each room's thermostats and temperature sensor (pick another sensor right there) and asks about sending errors anonymously
+- Safer: turning the heat down (a window, everyone away) no longer waits behind a routine retry; handing the curve, tank, ventilation or boiler back is kept until it's confirmed, also over a restart; a hot-water tank whose thermometer went quiet is never cooled below normal on its old value; the heating curve is only changed on half an hour that really was cold
+- The room temperature reaches the valve's input also when the valve's parts were renamed, in the valve's own unit and range
+- Docker: a new install asks for a key (written to the log, or HP_KEY); one already running stays open and asks you to set HP_KEY in its log – as a Home Assistant add-on nothing changes
+- A heater on a switch is turned off when its room leaves control or its temperature sensor is gone – never left running blind
+- README: what each thermostat can do
+- A warm-up once begun carries on until comfort for radiators too – worked out anew each minute, a study's valve went 18 → 20 → 18 every few minutes before 8 o'clock and the room was never warm
+- A short comfort (an hour) that ended still cold now counts as late, so the room starts earlier next time – before, only "warm long before" was learned and the start drifted later and later
+- "Learn comfort from turning" is now a setting of its own, off unless you turn it on: the room's comfort temperature only changes when you change it
+
 ## 0.36.2 – 2026-12-14
 - A room already warmer than its heat model says it can get (a floor-heated bathroom) no longer preheats all night: the model isn't used then, the learned minutes per degree are - and only from 0.5 °C short, so the last few tenths no longer make the warm-up look endless
 

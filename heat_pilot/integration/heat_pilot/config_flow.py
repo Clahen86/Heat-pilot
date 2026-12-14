@@ -20,9 +20,10 @@ class HeatPilotFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._url: str | None = None
 
-    async def _ok(self, url: str) -> bool:
+    async def _ok(self, url: str, token: str | None = None) -> bool:
+        h = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            async with async_get_clientsession(self.hass).get(f"{url.rstrip('/')}/api/status", timeout=aiohttp.ClientTimeout(total=8)) as r:
+            async with async_get_clientsession(self.hass).get(f"{url.rstrip('/')}/api/status", headers=h, timeout=aiohttp.ClientTimeout(total=8)) as r:
                 return r.status == 200
         except (aiohttp.ClientError, TimeoutError):
             return False
@@ -44,8 +45,10 @@ class HeatPilotFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
         errors = {}
         if user_input is not None:
-            if await self._ok(user_input["url"]):
-                return self.async_create_entry(title="Varmepilot", data={"url": user_input["url"].rstrip("/")})
+            token = (user_input.get("token") or "").strip() or None
+            if await self._ok(user_input["url"], token):
+                return self.async_create_entry(title="Varmepilot", data={"url": user_input["url"].rstrip("/"), **({"token": token} if token else {})})
             errors["base"] = "cannot_connect"
-        return self.async_show_form(step_id="user", data_schema=vol.Schema({vol.Required("url", default="http://homeassistant.local:8099"): str}),
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({vol.Required("url", default="http://homeassistant.local:8099"): str,
+                                                                         vol.Optional("token"): str}),
                                     errors=errors)

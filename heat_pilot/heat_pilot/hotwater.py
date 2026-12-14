@@ -51,14 +51,14 @@ def temp_now(cfg: dict[str, Any], states: dict[str, Any], fahrenheit: bool = Fal
     return None
 
 
-def _fresh(cfg: dict[str, Any], states: dict[str, Any], now: datetime) -> bool:
+def _fresh(cfg: dict[str, Any], states: dict[str, Any], now: datetime, max_s: float = 3600) -> bool:
     """The tank's reading was reported lately (a sensor that went quiet keeps its last value in Home Assistant)."""
     s = states.get(cfg.get("temp") or cfg.get("entity") or "") or {}
     t = s.get("last_reported") or s.get("last_updated")
     if not t:
         return True  # nothing to tell by (older Home Assistant, tests)
     try:
-        return (now - datetime.fromisoformat(str(t))).total_seconds() <= 3600
+        return (now - datetime.fromisoformat(str(t))).total_seconds() <= max_s
     except (TypeError, ValueError):
         return True
 
@@ -108,9 +108,17 @@ def decide(cfg: dict[str, Any], state: dict[str, Any], states: dict[str, Any], l
         target, why = float(c["min"]), "dear"
     else:
         target, why = float(c["normal"]), "normal" if level else "no_price"
+    # quiet for 6 hours (a steady tank may report the same value for a while), or its configured sensor gone
+    stale = (t is not None and not _fresh(cfg, states, now, 6 * 3600)) or (t is None and bool(cfg.get("temp")))
+    if stale:
+        # The tank's thermometer went quiet: its last value no longer steers - never cooled below normal on it, and an
+        # immersion heater left to its own thermostat (shown, so the sensor can be looked at)
+        t = None
+        if why == "dear":
+            target, why = float(c["normal"]), "normal"
     heat = None if t is None else t < target - (0 if e.startswith("water_heater.") else 2)
     return {"target": target, "why": why, "temp": t, "heating": heat, "level": level, "calls": calls(e, target, t, why, states, fahrenheit),
-            "last_hot": state.get("hot"), "mode": cfg.get("mode") or "shadow", "entity": e}
+            "last_hot": state.get("hot"), "mode": cfg.get("mode") or "shadow", "entity": e, "stale": stale}
 
 
 def calls(e: str, target: float, t: float | None, why: str, states: dict[str, Any], fahrenheit: bool = False) -> list[dict[str, Any]]:
