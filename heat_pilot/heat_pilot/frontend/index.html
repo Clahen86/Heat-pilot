@@ -369,6 +369,31 @@
 <div class="sheet" id="sheet"><div class="box" id="sheetbox"></div></div>
 <div class="guide" id="guide"></div>
 <script>
+// "Free - Support": one quiet line with a small Ko-fi pill, the same in each of Clahen86's apps (keep the copies alike).
+// <clahen86-kofi name="Update Guard" lang="da"> - never a pop-up or a notification.
+const KOFI = { da: ["{n} er gratis", "Støt"], en: ["{n} is free", "Support"], de: ["{n} ist kostenlos", "Unterstützen"],
+  fr: ["{n} est gratuit", "Soutenir"], nl: ["{n} is gratis", "Steun"], sv: ["{n} är gratis", "Stöd"], nb: ["{n} er gratis", "Støtt"],
+  pl: ["{n} jest darmowy", "Wesprzyj"], it: ["{n} è gratuito", "Sostieni"] };
+if (!customElements.get("clahen86-kofi")) {
+  customElements.define("clahen86-kofi", class extends HTMLElement {
+    static get observedAttributes() { return ["name", "lang"]; }
+    connectedCallback() { this.render(); }
+    attributeChangedCallback() { this.render(); }
+    render() {
+      const l = String(this.getAttribute("lang") || document.documentElement.lang || navigator.language || "en").slice(0, 2).toLowerCase();
+      const [t, b] = KOFI[l] || KOFI.en, n = this.getAttribute("name") || "";
+      const e = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+      if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `<style>
+        :host{display:flex;justify-content:center;align-items:center;gap:10px;margin:14px 0 4px;font-size:12.5px;color:var(--secondary-text-color,var(--muted,#888))}
+        a{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--divider-color,var(--line2,rgba(127,127,127,.35)));
+          color:var(--primary-text-color,var(--text,inherit));text-decoration:none;font-weight:600;transition:border-color .2s,transform .2s}
+        a:hover{border-color:var(--primary-color,var(--accent,#03a9f4));transform:translateY(-1px)}svg{color:#ff6b8a}</style>
+        <span>${e(n ? t.replace("{n}", n) : t.replace("{n} ", ""))}</span><a href="https://ko-fi.com/clahen86" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 5 6.4 5c2 0 3.3 1 4.1 2.3h3C14.3 6 15.6 5 17.6 5 21 5 23.1 8.4 21.6 11.8 19.5 16.4 12 21 12 21z"/></svg>${e(b)}</a>`;
+    }
+  });
+}
+
 const HA_LANG = "__HA_LANG__";
 const L0 = (((HA_LANG.startsWith("__") ? navigator.language : HA_LANG) || "en").slice(0, 2)).replace(/^(no|nn)$/, "nb");
 const LANG = ["da", "en", "de", "fr", "nl", "sv", "nb"].includes(L0) ? L0 : "en";
@@ -1616,6 +1641,7 @@ function nowTab(rooms) {
       <div class="st3"><div class="k">${T.mOnTime}</div><div class="v">${anyControl && lg.ontime != null && lg.ontime <= 100 ? lg.ontime + "<small>%</small>" : "–"}</div><div class="s">${anyControl ? (lg.ontime_n ? T.mOnTimeS.replace("{n}", lg.ontime_n) : T.learning) : T.onTimeShadow}</div></div>
       <div class="st3"><div class="k">${T.mHeating}</div><div class="v">${heating}<small>/${rooms.length}</small></div><div class="s">${T.mHeatingS.replace("{n}", rooms.length)}</div></div>
     </div>
+    ${(lg.measured?.pct ?? lg.today_pct ?? 0) > 0 ? `<clahen86-kofi name="${LANG === "da" ? "Varmepilot" : "Heat Pilot"}" lang="${LANG}"></clahen86-kofi>` : ""}
     <details class="more" ${moreOpen ? "open" : ""}><summary>${T.moreT}</summary>
     ${data.month ? `<div class="card"><p class="eyebrow">${T.repTitle} · ${esc(data.month.month)}</p><div>${T.repText.replace("{dh}", data.month.degree_hours).replace("{pct}", num(data.month.pct, 0)).replace("{ot}", data.month.ontime != null ? data.month.ontime + " %" : "–")}</div></div>` : ""}
     ${ventCard()}
