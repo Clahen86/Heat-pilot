@@ -6,6 +6,9 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.37.4 – 2026-12-22
+- What Heat Pilot really saves (weather-corrected, with how sure it is) is now on its sensor too, so a dashboard like Dash Pilot can show it
+
 ## 0.37.3 – 2026-12-18
 - Bugfix
 

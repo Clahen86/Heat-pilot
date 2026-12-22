@@ -72,6 +72,10 @@ class Publisher:
         attrs = {"friendly_name": "Varmepilot", "icon": "mdi:radiator", "rooms": rooms, "sentence": pilot.sentence(),
                  "mode": "shadow" if all(r.get("mode", "shadow") == "shadow" for r in st["rooms"]) else "control",
                  "heating": sum(1 for r in rooms if r["heating"]), "alerts": len(st.get("alerts") or [])}
+        # what it really saves (measured.py): weather-corrected, with how sure - for dashboards (Dash Pilot)
+        m = getattr(pilot, "measured", None)
+        if m and m.get("pct") is not None:
+            attrs["saved"] = {"pct": m["pct"], "pm": m.get("pm"), "sure": bool(m.get("sure")), "since": m.get("since")}
         v = st.get("vent")
         if v:
             # the ventilation card: the step, the level and why, the room that decides, and the heat recovery (whole
@@ -88,7 +92,7 @@ class Publisher:
                              "agree": v.get("agree"), "mode": v.get("mode") or "shadow", "warn": warn[:3],
                              "hold": v.get("why") if str(v.get("why") or "").startswith("card_") else None}
         key = json.dumps([{k: v for k, v in r.items() if k not in ("temp", "plan")} for r in rooms] + [attrs.get("vent")]
-                         + [[(r["plan"] or [[None]])[0][0] for r in rooms], attrs["sentence"], attrs["alerts"]], sort_keys=True, default=str)
+                         + [[(r["plan"] or [[None]])[0][0] for r in rooms], attrs["sentence"], attrs["alerts"], attrs.get("saved")], sort_keys=True, default=str)
         if key == self._last and SENSOR in ha.states:
             return
         await ha.set_state(SENSOR, attrs["heating"], attrs)
