@@ -92,6 +92,13 @@ INTERNAL_OPTIONS = ("internal", "internal_sensor", "local", "local_temperature")
 SENSOR_LOST_MIN = 15  # a room sensor gone this long: valves back on their own sensor, floor heating to a safe setback
 MIN_RUN_MIN = 10  # a heat pump stays on (or off) at least this long
 SENSOR_SWITCH_S = 180  # a valve that swapped temperature sensor this recently: its setpoint jump isn't a person
+# A valve that hardly opens while the room stays cold (a W600 creeps 0.2 % per 25 min at a steady setpoint, the room
+# a degree under all day - it opens fast only after a setpoint change): asked this much more until the room is there
+PUSH_C = 2.0
+PUSH_UNDER_C = 0.5     # the room at least this far under its target ...
+PUSH_AFTER_MIN = 45    # ... for this long ...
+PUSH_VALVE_PCT = 40.0  # ... with the valve opened less than this
+PUSH_DONE_C = 0.2      # back to the target once the room is this close
 
 
 def sensor_switched(states: dict[str, Any], climate: str, now: datetime) -> bool:
@@ -549,14 +556,9 @@ class Pilot:
         todo += self._handbacks(now)
         if todo:
             await self.sender.send(self.ha, todo, now, lambda e, v, t: self.watch.wrote(e, self.c(v) or v, t))
-        if self.settings.get("watchdog_restart"):  # the radio drops commands: restart it (at most every 2 hours)
-            for plat in list(self.watchdog.lost):
-                if not self.watchdog.helps.get(plat, True):
-                    continue  # off the network while the rest of the radio talks: a restart won't bring them back
-                if self.watchdog.due(plat, now):
-                    done = await self.watchdog.restart(self.ha, plat, now)
-                    _LOGGER.warning("Thermostats in %s don't obey - %s", ", ".join(self.watchdog.lost[plat]),
-                                    f"restarted {done}" if done else "nothing to restart here")
+        # Zigbee2MQTT / ZHA / Matter are never restarted by Heat Pilot any more: E1 valves quiet for hours (they
+        # only report a change) were taken for a dead radio, and each restart dropped every Zigbee device in the
+        # house - about three times a day, a W600's valve starting over each time (2026-12-23). Only the warning.
         for r in rooms.values():  # the room temperature to the valves - often, so kept out of the log of changes
             if self.mode(r["area_id"]) != "control":
                 continue
@@ -565,6 +567,29 @@ class Pilot:
                     await self.ha.call_service(c["domain"], c["service"], dict(c["data"]))
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.warning("Could not send the room temperature to %s: %s", c["data"].get("entity_id"), err)
+
+    def _push(self, a_id: str, now: datetime, temp: float | None, target: float, valve: float | None) -> bool:
+        """The valve is asked a little more (PUSH_C) while the room stays under its target and the valve stays nearly
+        shut - only for a valve that tells its position. Off again once the room is close, or the target drops."""
+        st = self.__dict__.setdefault("_push_state", {})
+        cur = st.get(a_id) or {}
+        if temp is None or valve is None:
+            st.pop(a_id, None)
+            return False
+        if cur.get("on"):
+            if temp >= target - PUSH_DONE_C or target < cur.get("target", target) - 0.1:
+                st.pop(a_id, None)
+                return False
+            return True
+        if temp <= target - PUSH_UNDER_C and valve < PUSH_VALVE_PCT:
+            since = cur.get("since") or now
+            st[a_id] = {"since": since, "target": target}
+            if now - since >= timedelta(minutes=PUSH_AFTER_MIN):
+                st[a_id] = {"on": True, "target": target}
+                return True
+            return False
+        st.pop(a_id, None)
+        return False
 
     def room_sensor_calls(self, r: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
         """Valves that take the room's temperature (Aqara E1, Sonoff TRVZB, Danfoss Ally, Bosch): send the room
@@ -935,6 +960,11 @@ class Pilot:
                     if pulled:
                         send = max(send - 2.0, 5.0)
                         want = {**want, "pull": True}
+                if send is not None and not pulled and want["why"] != "safe":
+                    pushed = self._push(a_id, now, temp, send, valve_pct)
+                    if pushed:
+                        send = min(send + PUSH_C, 28.0)
+                        want = {**want, "push": True}
                 devs, calls, same = [], [], True
                 for th in r["thermostats"]:
                     s = st.get(th["entity_id"]) or {}
@@ -1008,8 +1038,7 @@ class Pilot:
         lost = self.watchdog.see(bad, now)
         self.watchdog.judge(bad, rooms, st, now)
         for plat, names in lost.items():
-            restart = bool(self.settings.get("watchdog_restart")) and plat in watchdog.RADIOS and self.watchdog.helps.get(plat, True)
-            self.alerts.active.append({"kind": "not_obeying_restart" if restart else "not_obeying", "room": ", ".join(names),
+            self.alerts.active.append({"kind": "not_obeying", "room": ", ".join(names),
                                        "key": f"obey:{plat}", "rooms": ", ".join(names), "radio": watchdog.RADIOS.get(plat, plat)})
         if on["strategy"] and controlled_any:
             self.model.see_day(heat_n, cold_n)

@@ -677,7 +677,6 @@ function msgCard() {
     <div class="row"><div class="t"><b>${T.mTo}</b><span>${targets.length ? targets.map(nice).map(esc).join(", ") : T.mNobody}</span></div></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;padding-bottom:8px">${(data.notify || []).map((n) => `<button class="chipb ${targets.includes(n) ? "on" : ""}" data-target="${esc(n)}">${esc(nice(n))}</button>`).join("")}</div>
     <div class="row"><div class="t"><b>${T.mNight}</b></div><button class="toggle ${m.night ? "on" : ""}" data-mnight></button></div>
-    <div class="row"><div class="t"><b>${T.mRestart}</b><span>${T.mRestartH}</span></div><button class="toggle ${data.watchdog_restart ? "on" : ""}" data-mrestart></button></div>
     ${(data.alert_kinds || []).map((k) => `<div class="row"><div class="t"><b>${esc(T.akinds[k])}</b></div><button class="toggle ${kinds[k] === false ? "" : "on"}" data-mkind="${k}"></button></div>`).join("")}</div>`;
 }
 function ventCard() {
@@ -1806,7 +1805,6 @@ function render() {
   document.querySelectorAll("[data-tune]").forEach((b) => b.onclick = async () => { await api("/api/tune", { key: b.dataset.tune, value: Number(b.dataset.v) }); load(); });
   document.querySelectorAll("[data-target]").forEach((b) => b.onclick = async () => { const t = new Set((data.messages || {}).targets || []); t.has(b.dataset.target) ? t.delete(b.dataset.target) : t.add(b.dataset.target); await api("/api/messages", { targets: [...t] }); load(); });
   document.querySelectorAll("[data-mnight]").forEach((b) => b.onclick = async () => { await api("/api/messages", { night: !b.classList.contains("on") }); load(); });
-  document.querySelectorAll("[data-mrestart]").forEach((b) => b.onclick = async () => { await api("/api/messages", { restart: !b.classList.contains("on") }); load(); });
   document.querySelectorAll("[data-mkind]").forEach((b) => b.onclick = async () => { await api("/api/messages", { kind: b.dataset.mkind, on: !b.classList.contains("on") }); load(); });
   document.querySelectorAll("[data-vmode]").forEach((b) => b.onclick = async () => {
     if (b.dataset.vmode === "control" && !confirm((VC_T[L] || VC_T.en).q)) return;

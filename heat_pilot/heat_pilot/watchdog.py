@@ -24,6 +24,8 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 LOST_MIN = 20       # a command not followed for this long is lost
 SILENT_H = 3        # a thermostat that hasn't reported anything for this long has fallen off the network
+SILENT_QUIET_H = 12  # ... one that only reports a change (Aqara E1): hours of quiet in a steady room is normal
+QUIET = ("aqara e1",)
 ALIVE_MIN = 30      # a thermostat that reported within this is proof the radio itself works
 MIN_ROOMS = 2       # rooms on the same integration before it's the radio, not one valve
 PAUSE_H = 2         # between two restarts of the same integration
@@ -53,7 +55,8 @@ def disobeying(rooms: list[dict[str, Any]], now_rooms: dict[str, dict[str, Any]]
             if now is not None:
                 seen = s.get("last_reported") or s.get("last_updated")
                 try:
-                    silent = seen and (now - datetime.fromisoformat(seen)).total_seconds() > SILENT_H * 3600
+                    hours = SILENT_QUIET_H if any(q in str(th.get("brand") or "").lower() for q in QUIET) else SILENT_H
+                    silent = seen and (now - datetime.fromisoformat(seen)).total_seconds() > hours * 3600
                 except (TypeError, ValueError):
                     silent = False
                 if silent:

@@ -6,6 +6,11 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.38.0 – 2026-12-23
+- A valve that hardly opens while the room stays cold (an Aqara W600 creeping at a steady setpoint) is asked 2° more until the room is close to its target, then back - the room now gets warm
+- Heat Pilot no longer restarts Zigbee2MQTT, ZHA or Matter by itself. Quiet valves were taken for a dead radio, and each restart dropped every Zigbee device in the house. The warning stays and suggests restarting it yourself
+- An Aqara E1 that only reports when something changes counts as fallen off the network after 12 quiet hours, not 3
+
 ## 0.37.4 – 2026-12-22
 - What Heat Pilot really saves (weather-corrected, with how sure it is) is now on its sensor too, so a dashboard like Dash Pilot can show it
 
