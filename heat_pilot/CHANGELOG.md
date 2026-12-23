@@ -6,6 +6,10 @@ Like it? A coffee helps me keep making it – thank you! ☕
 
 Newest first. Each version lists what changed since the one before.
 
+## 0.38.1 – 2026-12-23
+- Aqara E1: the room temperature is sent in tenths of a degree (20.6, not 21), so the valve no longer stops half a degree short
+- A valve that drops to its own sensor (an E1 restarting on weak batteries) gets the room temperature at once when it is put back, instead of up to five minutes later - it no longer opens fully on its own cold reading
+
 ## 0.38.0 – 2026-12-23
 - A valve that hardly opens while the room stays cold (an Aqara W600 creeping at a steady setpoint) is asked 2° more until the room is close to its target, then back - the room now gets warm
 - Heat Pilot no longer restarts Zigbee2MQTT, ZHA or Matter by itself. Quiet valves were taken for a dead radio, and each restart dropped every Zigbee device in the house. The warning stays and suggests restarting it yourself

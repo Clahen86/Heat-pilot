@@ -113,6 +113,7 @@ def test_room_temperature_sent_to_the_valve_every_five_minutes():
     calls = p.room_sensor_calls(r, now)
     assert {"domain": "select", "service": "select_option", "data": {"entity_id": "select.v_sensor", "option": "external"}} in calls
     assert {"domain": "number", "service": "set_value", "data": {"entity_id": "number.v_external_temperature_input", "value": 20.4}} in calls
+    p.ha.states["select.v_sensor"]["state"] = "external"  # it took the switch
     assert [c for c in p.room_sensor_calls(r, now + timedelta(minutes=2)) if c["domain"] == "number"] == []  # not yet
     assert [c for c in p.room_sensor_calls(r, now + timedelta(minutes=5)) if c["domain"] == "number"]  # also when it stands still
     p.ha.states["sensor.room"]["last_updated"] = (now - timedelta(hours=13)).isoformat()
@@ -233,3 +234,28 @@ def test_renamed_valve_parts_found_by_its_device_and_unit():
     calls = p.room_sensor_calls(r, now)
     assert {"domain": "number", "service": "set_value",
             "data": {"entity_id": "number.bathroom_heat_ext_temp_external_temperature_input", "value": 20.0}} in calls
+
+
+def test_an_e1_back_on_the_room_sensor_gets_the_reading_at_once_in_tenths():
+    """2026-12-23: a living room's E1 dropped to its own sensor now and then (18 by the radiator) and opened fully; and
+    the room's 20.6 went as 21 (Zigbee2MQTT shows whole degrees), so it stopped half a degree short."""
+    from types import SimpleNamespace
+
+    from heat_pilot.brands import MODELS
+    from heat_pilot.engine import Pilot
+
+    e1 = next(p for rx, p in MODELS if p["name"] == "Aqara E1")
+    p = Pilot.__new__(Pilot)
+    now = T0
+    p.ha = SimpleNamespace(states={
+        "sensor.room": {"state": "20.63", "last_updated": (now - timedelta(hours=1)).isoformat()},
+        "number.v_external_temperature_input": {"state": "21", "attributes": {"min": 0, "max": 55, "step": 1}},
+        "select.v_sensor": {"state": "external", "attributes": {"options": ["internal", "external"]}},
+    })
+    r = {"temp_sensor": "sensor.room", "thermostats": [{"entity_id": "climate.v", "profile": e1}]}
+    first = p.room_sensor_calls(r, now)
+    assert {"domain": "number", "service": "set_value", "data": {"entity_id": "number.v_external_temperature_input", "value": 20.6}} in first
+    assert p.room_sensor_calls(r, now + timedelta(minutes=1)) == []  # nothing new
+    p.ha.states["select.v_sensor"]["state"] = "internal"  # it dropped to its own sensor
+    again = p.room_sensor_calls(r, now + timedelta(minutes=2))
+    assert [c["domain"] for c in again] == ["select", "number"]

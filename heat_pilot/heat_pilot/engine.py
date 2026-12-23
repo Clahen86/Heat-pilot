@@ -635,6 +635,7 @@ class Pilot:
                             return hit
                 return next((f"{dom}.{b}_{n}" for b in _bases for n in ns if f"{dom}.{b}_{n}" in self.ha.states), None)
             number, select, option = rule
+            switched = False
             sel = find("select", names(select)) if select else None
             if sel:
                 st_sel = self.ha.states.get(sel) or {}
@@ -645,6 +646,7 @@ class Pilot:
                     want = next((o for o in names(option) if o in opts), None) if opts else (names(option) or (None,))[0]
                 if want and st_sel.get("state") not in (want, "unavailable", "unknown"):
                     out.append({"domain": "select", "service": "select_option", "data": {"entity_id": sel, "option": want}})
+                    switched = True
             if value is None:
                 continue
             num = find("number", names(number))
@@ -652,7 +654,9 @@ class Pilot:
                 continue
             every = float(prof.get("room_sensor_every_min") or ROOM_SENSOR_EVERY_MIN)
             last = fed.get(num)
-            if last and (now - last).total_seconds() < every * 60 - 5:
+            # just put back on the room's sensor (an E1 drops to its own now and then - 3-4° colder by the radiator, so
+            # it opened fully until the next reading): the room's temperature at once, not in up to five minutes
+            if last and not switched and (now - last).total_seconds() < every * 60 - 5:
                 continue
             fed[num] = now
             na = (self.ha.states.get(num) or {}).get("attributes") or {}
@@ -668,7 +672,7 @@ class Pilot:
                 lo, hi = float(na["min"]), float(na["max"])
                 if not lo <= v <= hi:
                     continue  # a reading the valve can't take (a wrong unit, a broken sensor): not sent at all
-                if (stp := float(na.get("step") or 0)) > 0:
+                if (stp := float(prof.get("room_sensor_step") or na.get("step") or 0)) > 0:
                     v = round(round(v / stp) * stp, 2)
             except (KeyError, TypeError, ValueError):
                 pass

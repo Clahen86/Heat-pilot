@@ -69,7 +69,10 @@ GROUP_PLATFORMS = {"group", "climate_group", "climate_group_helper",
 # By device model (Zigbee2MQTT, ZHA): what the valve itself does.
 MODELS: list[tuple[str, dict[str, Any]]] = [
     (r"SRTS-A01|lumi\.airrtc\.agl001|radiator thermostat E1|Aqara.*E1", {"name": "Aqara E1", "manual_preset": "manual", "away_is_frost": True,
-                                                  "room_sensor": ("external_temperature_input", "sensor", "external")}),
+                                                  "room_sensor": ("external_temperature_input", "sensor", "external"),
+                                                  # Zigbee2MQTT shows its input in whole degrees, but it takes tenths: 20.6
+                                                  # sent as 21 read as "there" - a living room stopped half a degree short
+                                                  "room_sensor_step": 0.1}),
     (r"W600|lumi\.airrtc\.aeu005", {"name": "Aqara W600", "manual_hvac": "heat", "own_schedule": True,
                                     "room_sensor": ("external_temperature_input", "sensor", "external")}),
     # Zigbee2MQTT names it "Zigbee thermostatic radiator valve" (SONOFF); newer converters call the parts
